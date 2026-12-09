@@ -443,6 +443,7 @@ enum PassType {
    * When reading this pass, it is converted to majorant transmittance */
   PASS_VOLUME_MAJORANT,
   PASS_VOLUME_MAJORANT_SAMPLE_COUNT,
+  PASS_PRIMARY_HIT_DEPTH,
   PASS_CATEGORY_DATA_END = 63,
 
   /* Denoising passes */
@@ -574,6 +575,7 @@ enum PanoramaType {
   PANORAMA_EQUIANGULAR_CUBEMAP_FACE = 5,
   PANORAMA_CENTRAL_CYLINDRICAL = 6,
   PANORAMA_FISHEYE_ORTHOGRAPHIC = 7,
+  PANORAMA_CUBIC_ATLAS = 8,
   PANORAMA_NUM_TYPES,
 };
 

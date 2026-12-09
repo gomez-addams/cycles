@@ -49,6 +49,7 @@ struct Options {
   bool show_help, interactive, pause;
   string output_filepath;
   string depth_filepath;
+  string field_input_filepath;
   OIIOOutputDriver *output_driver = nullptr;
   string output_pass;
 } options;
@@ -146,6 +147,7 @@ static void session_init()
         options.output_filepath,
         options.output_pass,
         options.depth_filepath,
+        options.field_input_filepath,
         session_print);
     options.output_driver = output_driver.get();
     options.session->set_output_driver(std::move(output_driver));
@@ -171,6 +173,11 @@ static void session_init()
     Pass *depth = options.scene->create_node<Pass>();
     depth->set_name(ustring("depth"));
     depth->set_type(PASS_DEPTH);
+  }
+  if (!options.field_input_filepath.empty()) {
+    Pass *field_depth = options.scene->create_node<Pass>();
+    field_depth->set_name(ustring("primary_hit_depth"));
+    field_depth->set_type(PASS_PRIMARY_HIT_DEPTH);
   }
 
   options.session->reset(options.session_params, session_buffer_params());
@@ -443,6 +450,9 @@ static void options_parse(const int argc, const char **argv)
   ap.arg("--depth-output %s:EXR").help("Also write a floating-point Z pass to an EXR").action([&](auto argv) {
     parse_string(argv, &options.depth_filepath);
   });
+  ap.arg("--field-input %s:FILE")
+      .help("Also write linear RGBA and nearest camera-ray depth")
+      .action([&](auto argv) { parse_string(argv, &options.field_input_filepath); });
   ap.arg("--threads %d:THREADS").help("CPU Rendering Threads").action([&](auto argv) {
     parse_int(argv, &options.session_params.threads);
   });
@@ -490,7 +500,9 @@ static void options_parse(const int argc, const char **argv)
   else if (version) {
     printf("%s\n", CYCLES_VERSION_STRING);
     printf("Projection: fisheye_orthographic\n");
+    printf("Projection: cubic_atlas\n");
     printf("Output: depth_exr\n");
+    printf("Output: cycles_field_input_v2\n");
     exit(EXIT_SUCCESS);
   }
   else if (help || options.filepath.empty()) {
@@ -505,6 +517,13 @@ static void options_parse(const int argc, const char **argv)
        !string_endswith(string_to_lower(options.depth_filepath), ".exr")))
   {
     fprintf(stderr, "--depth-output requires an EXR path distinct from --output\n");
+    exit(EXIT_FAILURE);
+  }
+  if (!options.field_input_filepath.empty() &&
+      (options.output_filepath.empty() || options.output_filepath == options.field_input_filepath ||
+       options.depth_filepath == options.field_input_filepath))
+  {
+    fprintf(stderr, "--field-input requires a path distinct from --output and --depth-output\n");
     exit(EXIT_FAILURE);
   }
 

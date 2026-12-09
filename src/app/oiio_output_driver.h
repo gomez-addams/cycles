@@ -17,6 +17,7 @@ class OIIOOutputDriver : public OutputDriver {
   OIIOOutputDriver(const string_view filepath,
                    const string_view pass,
                    const string_view depth_filepath,
+                   const string_view field_input_filepath,
                    LogFunction log);
   ~OIIOOutputDriver() override;
 
@@ -31,6 +32,8 @@ class OIIOOutputDriver : public OutputDriver {
   string filepath_;
   string pass_;
   string depth_filepath_;
+  string field_input_filepath_;
+  bool write_field_input(const Tile &tile);
   LogFunction log_;
   bool failed_ = false;
 };

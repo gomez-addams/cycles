@@ -11,15 +11,19 @@
 #include <OpenImageIO/imagebuf.h>
 #include <OpenImageIO/imagebufalgo.h>
 
+#include <fstream>
+
 CCL_NAMESPACE_BEGIN
 
 OIIOOutputDriver::OIIOOutputDriver(const string_view filepath,
                                    const string_view pass,
                                    const string_view depth_filepath,
+                                   const string_view field_input_filepath,
                                    LogFunction log)
     : filepath_(filepath),
       pass_(pass),
       depth_filepath_(depth_filepath),
+      field_input_filepath_(field_input_filepath),
       log_(log)
 {
 }
@@ -34,9 +38,39 @@ void OIIOOutputDriver::write_render_tile(const Tile &tile)
   }
 
   if (!write_pass(tile, filepath_, pass_, false) ||
-      (!depth_filepath_.empty() && !write_pass(tile, depth_filepath_, "depth", true))) {
+      (!depth_filepath_.empty() && !write_pass(tile, depth_filepath_, "depth", true)) ||
+      (!field_input_filepath_.empty() && !write_field_input(tile))) {
     failed_ = true;
   }
+}
+
+bool OIIOOutputDriver::write_field_input(const Tile &tile)
+{
+  std::ofstream stream(field_input_filepath_, std::ios::binary);
+  const int width = tile.size.x;
+  const int height = tile.size.y;
+  stream << "CYCLES_FIELD_INPUT_V2\n" << width << ' ' << height << '\n';
+
+  /* Write native-endian float color and camera distance planes. */
+  vector<float> pixels(size_t(width) * height * 4);
+  const auto write_plane = [&](const string &pass, const int channels) {
+    if (!stream || !tile.get_pass_pixels(pass, channels, pixels.data())) {
+      return false;
+    }
+    const size_t stride = size_t(width) * channels;
+    for (int row = height - 1; row >= 0 && stream; --row) {
+      stream.write(reinterpret_cast<const char *>(pixels.data() + size_t(row) * stride),
+                   stride * sizeof(float));
+    }
+    return bool(stream);
+  };
+  const bool written = write_plane(pass_, 4) && write_plane("primary_hit_depth", 1);
+  stream.close();
+  if (!written || !stream) {
+    log_(string_printf("Failed to write field input %s", field_input_filepath_.c_str()));
+    return false;
+  }
+  return true;
 }
 
 bool OIIOOutputDriver::write_pass(

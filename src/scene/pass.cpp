@@ -70,6 +70,7 @@ const NodeEnum *Pass::get_type_enum()
 
     /* Data passes. */
     pass_type_enum.insert("depth", PASS_DEPTH);
+    pass_type_enum.insert("primary_hit_depth", PASS_PRIMARY_HIT_DEPTH);
     pass_type_enum.insert("position", PASS_POSITION);
     pass_type_enum.insert("normal", PASS_NORMAL);
     pass_type_enum.insert("roughness", PASS_ROUGHNESS);
@@ -180,6 +181,7 @@ PassInfo Pass::get_info(const PassType type,
       pass_info.support_denoise = !is_lightgroup;
       break;
     case PASS_DEPTH:
+    case PASS_PRIMARY_HIT_DEPTH:
       pass_info.num_components = 1;
       pass_info.use_filter = false;
       break;

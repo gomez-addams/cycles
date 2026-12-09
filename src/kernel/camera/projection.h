@@ -140,6 +140,96 @@ ccl_device float2 direction_to_fisheye_orthographic(const float3 dir)
   return make_float2(0.5f - 0.5f * normalized.y, 0.5f + 0.5f * normalized.z);
 }
 
+/* The atlas lays out six square faces with at least one blank pixel on
+ * each side. The layout depends on the image dimensions, not a lens setting. */
+ccl_device_inline int2 cubic_atlas_grid(const int width, const int height)
+{
+  if (width >= height) {
+    return width > 2 * height ? make_int2(6, 1) : make_int2(3, 2);
+  }
+  return height > 2 * width ? make_int2(1, 6) : make_int2(2, 3);
+}
+
+ccl_device float3 cubic_atlas_to_direction(const float u,
+                                          const float v,
+                                          const int width,
+                                          const int height)
+{
+  const int2 grid = cubic_atlas_grid(width, height);
+  const int2 spacing = make_int2(width / grid.x, height / grid.y);
+  const int side = min(spacing.x, spacing.y) - 2;
+  if (side <= 0 || u < 0.0f || u >= 1.0f || v <= 0.0f || v > 1.0f) {
+    return zero_float3();
+  }
+
+  /* Cycles uses bottom-up V and a forward, left, up basis. */
+  const float x = u * width;
+  const float y = (1.0f - v) * height;
+  const int column = int(x / spacing.x);
+  const int row = int(y / spacing.y);
+  const int index = column + row * grid.x;
+  const float h = x - column * spacing.x - 0.5f * (spacing.x - side);
+  const float k = y - row * spacing.y - 0.5f * (spacing.y - side);
+  if (index >= 6 || h < 0.0f || h >= side || k < 0.0f || k >= side) {
+    return zero_float3();
+  }
+
+  const float right = 2.0f * h / side - 1.0f;
+  const float up = 1.0f - 2.0f * k / side;
+  switch (index) {
+    case 0: /* Front */
+      return normalize(make_float3(1.0f, -right, up));
+    case 1: /* Top */
+      return normalize(make_float3(-up, -right, 1.0f));
+    case 2: /* Bottom */
+      return normalize(make_float3(up, -right, -1.0f));
+    case 3: /* Back */
+      return normalize(make_float3(-1.0f, right, up));
+    case 4: /* Left */
+      return normalize(make_float3(right, 1.0f, up));
+    default: /* Right */
+      return normalize(make_float3(-right, -1.0f, up));
+  }
+}
+
+ccl_device float2 direction_to_cubic_atlas(const float3 dir, const int width, const int height)
+{
+  const int2 grid = cubic_atlas_grid(width, height);
+  const int2 spacing = make_int2(width / grid.x, height / grid.y);
+  const int side = min(spacing.x, spacing.y) - 2;
+  if (side <= 0 || is_zero(dir)) {
+    return make_float2(-1.0f, -1.0f);
+  }
+
+  const float3 abs_dir = fabs(dir);
+  int index;
+  float right;
+  float up;
+  if (abs_dir.x >= abs_dir.y && abs_dir.x >= abs_dir.z) {
+    index = dir.x > 0.0f ? 0 : 3;
+    right = -dir.y / dir.x;
+    up = dir.z / abs_dir.x;
+  }
+  else if (abs_dir.z >= abs_dir.y) {
+    index = dir.z > 0.0f ? 1 : 2;
+    right = -dir.y / abs_dir.z;
+    up = -dir.x / dir.z;
+  }
+  else {
+    index = dir.y > 0.0f ? 4 : 5;
+    right = dir.x / dir.y;
+    up = dir.z / abs_dir.y;
+  }
+
+  /* Face boundaries are shared in direction space. Keep the inverse on the
+   * chosen face when a tie lands on a half-open raster boundary. */
+  const float h = clamp(0.5f * (1.0f + right), 1e-5f, 1.0f - 1e-5f);
+  const float k = clamp(0.5f * (1.0f - up), 1e-5f, 1.0f - 1e-5f);
+  const float x = (index % grid.x) * spacing.x + 0.5f * (spacing.x - side) + h * side;
+  const float y = (index / grid.x) * spacing.y + 0.5f * (spacing.y - side) + k * side;
+  return make_float2(x / width, 1.0f - y / height);
+}
+
 ccl_device float2 direction_to_fisheye_equisolid(const float3 dir,
                                                  const float lens,
                                                  const float width,
@@ -317,6 +407,8 @@ ccl_device_inline float3 panorama_to_direction(ccl_constant KernelCamera *cam,
       return fisheye_equidistant_to_direction(u, v, cam->fisheye_fov);
     case PANORAMA_FISHEYE_ORTHOGRAPHIC:
       return fisheye_orthographic_to_direction(u, v);
+    case PANORAMA_CUBIC_ATLAS:
+      return cubic_atlas_to_direction(u, v, int(cam->width), int(cam->height));
     case PANORAMA_FISHEYE_LENS_POLYNOMIAL:
       return fisheye_lens_polynomial_to_direction(u,
                                                   v,
@@ -347,6 +439,8 @@ ccl_device_inline float2 direction_to_panorama(ccl_constant KernelCamera *cam, c
       return direction_to_fisheye_equidistant(dir, cam->fisheye_fov);
     case PANORAMA_FISHEYE_ORTHOGRAPHIC:
       return direction_to_fisheye_orthographic(dir);
+    case PANORAMA_CUBIC_ATLAS:
+      return direction_to_cubic_atlas(dir, int(cam->width), int(cam->height));
     case PANORAMA_FISHEYE_LENS_POLYNOMIAL:
       return direction_to_fisheye_lens_polynomial(dir,
                                                   cam->fisheye_lens_polynomial_bias,

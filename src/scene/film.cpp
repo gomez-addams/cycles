@@ -171,6 +171,7 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   /* Mark with PASS_UNUSED to avoid mask test in the kernel. */
   kfilm->pass_combined = PASS_UNUSED;
   kfilm->pass_depth = PASS_UNUSED;
+  kfilm->pass_primary_hit_depth = PASS_UNUSED;
   kfilm->pass_position = PASS_UNUSED;
   kfilm->pass_normal = PASS_UNUSED;
   kfilm->pass_roughness = PASS_UNUSED;
@@ -285,6 +286,9 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
       case PASS_DEPTH:
         kfilm->pass_depth = kfilm->pass_stride;
+        break;
+      case PASS_PRIMARY_HIT_DEPTH:
+        kfilm->pass_primary_hit_depth = kfilm->pass_stride;
         break;
       case PASS_NORMAL:
         kfilm->pass_normal = kfilm->pass_stride;

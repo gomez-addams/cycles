@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "kernel/camera/camera.h"
 #include "kernel/film/light_passes.h"
 
 #include "kernel/integrator/guiding.h"
@@ -393,6 +394,29 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
   /* Setup mnee flag to signal last intersection with a caster */
   const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+
+  /* Record the first geometric hit before transmission and exclude lights. */
+  const int field_depth_offset = kernel_data.film.pass_primary_hit_depth;
+  if (field_depth_offset != PASS_UNUSED && hit && !(isect.type & PRIMITIVE_LAMP) &&
+      (path_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
+      !(path_flag & PATH_RAY_SHADOW_CATCHER_PASS) &&
+      INTEGRATOR_STATE(state, path, bounce) == 0 &&
+      INTEGRATOR_STATE(state, path, transparent_bounce) == 0)
+  {
+    /* The ray direction is unit length, but its origin has advanced to the near plane.
+     * The lateral raster offset of an orthographic ray has zero projection onto it. */
+    const float depth = isect.t + dot(ray.P - camera_position(kg), ray.D);
+    if (depth > 0.0f && isfinite_safe(depth)) {
+      ccl_global float *pixel = film_pass_pixel_render_buffer(kg, state, render_buffer) +
+                                field_depth_offset;
+      /* A zeroed slot is a miss. Probe again after an exchange because Metal's weak
+       * compare-exchange can also return the expected value after a spurious failure. */
+      float previous = 0.0f;
+      do {
+        previous = atomic_compare_and_swap_float(pixel, previous, depth);
+      } while (previous == 0.0f || previous > depth);
+    }
+  }
 
 #ifdef __MNEE__
   /* Path culling logic for MNEE (removes fireflies at the cost of bias) */
