@@ -48,6 +48,8 @@ struct Options {
   bool quiet;
   bool show_help, interactive, pause;
   string output_filepath;
+  string depth_filepath;
+  OIIOOutputDriver *output_driver = nullptr;
   string output_pass;
 } options;
 
@@ -140,8 +142,13 @@ static void session_init()
 #endif
 
   if (!options.output_filepath.empty()) {
-    options.session->set_output_driver(make_unique<OIIOOutputDriver>(
-        options.output_filepath, options.output_pass, session_print));
+    auto output_driver = make_unique<OIIOOutputDriver>(
+        options.output_filepath,
+        options.output_pass,
+        options.depth_filepath,
+        session_print);
+    options.output_driver = output_driver.get();
+    options.session->set_output_driver(std::move(output_driver));
   }
 
   if (options.session_params.background && !options.quiet) {
@@ -160,6 +167,11 @@ static void session_init()
   Pass *pass = options.scene->create_node<Pass>();
   pass->set_name(ustring(options.output_pass.c_str()));
   pass->set_type(PASS_COMBINED);
+  if (!options.depth_filepath.empty()) {
+    Pass *depth = options.scene->create_node<Pass>();
+    depth->set_name(ustring("depth"));
+    depth->set_type(PASS_DEPTH);
+  }
 
   options.session->reset(options.session_params, session_buffer_params());
   options.session->start();
@@ -428,6 +440,9 @@ static void options_parse(const int argc, const char **argv)
   ap.arg("--output %s:OUTPUT").help("File path to write output image").action([&](auto argv) {
     parse_string(argv, &options.output_filepath);
   });
+  ap.arg("--depth-output %s:EXR").help("Also write a floating-point Z pass to an EXR").action([&](auto argv) {
+    parse_string(argv, &options.depth_filepath);
+  });
   ap.arg("--threads %d:THREADS").help("CPU Rendering Threads").action([&](auto argv) {
     parse_int(argv, &options.session_params.threads);
   });
@@ -474,6 +489,8 @@ static void options_parse(const int argc, const char **argv)
   }
   else if (version) {
     printf("%s\n", CYCLES_VERSION_STRING);
+    printf("Projection: fisheye_orthographic\n");
+    printf("Output: depth_exr\n");
     exit(EXIT_SUCCESS);
   }
   else if (help || options.filepath.empty()) {
@@ -482,6 +499,14 @@ static void options_parse(const int argc, const char **argv)
   }
 
   options.session_params.use_profiling = profile;
+  if (!options.depth_filepath.empty() &&
+      (options.output_filepath.empty() ||
+       path_normalize(options.output_filepath) == path_normalize(options.depth_filepath) ||
+       !string_endswith(string_to_lower(options.depth_filepath), ".exr")))
+  {
+    fprintf(stderr, "--depth-output requires an EXR path distinct from --output\n");
+    exit(EXIT_FAILURE);
+  }
 
   if (ssname == "osl") {
     options.scene_params.shadingsystem = SHADINGSYSTEM_OSL;
@@ -560,7 +585,11 @@ int main(const int argc, const char **argv)
 #endif
     session_init();
     options.session->wait();
+    const bool output_failed = options.output_driver && options.output_driver->failed();
     session_exit();
+    if (output_failed) {
+      return EXIT_FAILURE;
+    }
 #ifdef WITH_CYCLES_STANDALONE_GUI
   }
   else {

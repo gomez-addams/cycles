@@ -14,15 +14,25 @@ class OIIOOutputDriver : public OutputDriver {
  public:
   using LogFunction = std::function<void(const string &)>;
 
-  OIIOOutputDriver(const string_view filepath, const string_view pass, LogFunction log);
+  OIIOOutputDriver(const string_view filepath,
+                   const string_view pass,
+                   const string_view depth_filepath,
+                   LogFunction log);
   ~OIIOOutputDriver() override;
 
   void write_render_tile(const Tile &tile) override;
+  bool failed() const { return failed_; }
 
  protected:
+  bool write_pass(const Tile &tile,
+                  const string &filepath,
+                  const string &pass,
+                  const bool depth);
   string filepath_;
   string pass_;
+  string depth_filepath_;
   LogFunction log_;
+  bool failed_ = false;
 };
 
 CCL_NAMESPACE_END

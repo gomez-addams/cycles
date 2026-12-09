@@ -120,6 +120,26 @@ ccl_device float3 fisheye_equidistant_to_direction(float u, float v, float fov)
   return fisheye_to_direction(theta, u, v, r);
 }
 
+ccl_device float3 fisheye_orthographic_to_direction(const float u, const float v)
+{
+  const float y = 1.0f - 2.0f * u;
+  const float z = 2.0f * v - 1.0f;
+  const float radius_squared = y * y + z * z;
+  if (radius_squared > 1.0f) {
+    return zero_float3();
+  }
+  return make_float3(safe_sqrtf(1.0f - radius_squared), y, z);
+}
+
+ccl_device float2 direction_to_fisheye_orthographic(const float3 dir)
+{
+  if (dir.x < 0.0f || is_zero(dir)) {
+    return make_float2(-1.0f, -1.0f);
+  }
+  const float3 normalized = normalize(dir);
+  return make_float2(0.5f - 0.5f * normalized.y, 0.5f + 0.5f * normalized.z);
+}
+
 ccl_device float2 direction_to_fisheye_equisolid(const float3 dir,
                                                  const float lens,
                                                  const float width,
@@ -295,6 +315,8 @@ ccl_device_inline float3 panorama_to_direction(ccl_constant KernelCamera *cam,
       return mirrorball_to_direction(u, v);
     case PANORAMA_FISHEYE_EQUIDISTANT:
       return fisheye_equidistant_to_direction(u, v, cam->fisheye_fov);
+    case PANORAMA_FISHEYE_ORTHOGRAPHIC:
+      return fisheye_orthographic_to_direction(u, v);
     case PANORAMA_FISHEYE_LENS_POLYNOMIAL:
       return fisheye_lens_polynomial_to_direction(u,
                                                   v,
@@ -323,6 +345,8 @@ ccl_device_inline float2 direction_to_panorama(ccl_constant KernelCamera *cam, c
       return direction_to_mirrorball(dir);
     case PANORAMA_FISHEYE_EQUIDISTANT:
       return direction_to_fisheye_equidistant(dir, cam->fisheye_fov);
+    case PANORAMA_FISHEYE_ORTHOGRAPHIC:
+      return direction_to_fisheye_orthographic(dir);
     case PANORAMA_FISHEYE_LENS_POLYNOMIAL:
       return direction_to_fisheye_lens_polynomial(dir,
                                                   cam->fisheye_lens_polynomial_bias,
