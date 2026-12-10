@@ -687,23 +687,27 @@ ccl_device
           sd, sizeof(MicrofacetBsdf), weight);
 
       if (bsdf) {
-        bsdf->N = maybe_ensure_valid_specular_reflection(sd, N);
+        const float roughness = sqr(stack_load(stack, bsdf_data.roughness));
+        const bool allow_same_side_transmission = bsdf_data.allow_same_side_transmission &&
+                                                  alpha_is_almost_specular(roughness, roughness);
+        bsdf->N = allow_same_side_transmission ? N : maybe_ensure_valid_specular_reflection(sd, N);
         bsdf->T = zero_float3();
 
         float eta = fmaxf(stack_load(stack, bsdf_data.ior), 1e-5f);
         eta = (sd->runtime_flag & SR_BACKFACING) ? 1.0f / eta : eta;
 
         /* setup bsdf */
-        const float roughness = sqr(stack_load(stack, bsdf_data.roughness));
         bsdf->alpha_x = roughness;
         bsdf->alpha_y = roughness;
         bsdf->ior = eta;
 
         if (type == CLOSURE_BSDF_MICROFACET_BECKMANN_REFRACTION_ID) {
-          sd->runtime_flag |= bsdf_microfacet_beckmann_refraction_setup(bsdf);
+          sd->runtime_flag |= bsdf_microfacet_beckmann_refraction_setup(
+              bsdf, allow_same_side_transmission);
         }
         else {
-          sd->runtime_flag |= bsdf_microfacet_ggx_refraction_setup(bsdf);
+          sd->runtime_flag |= bsdf_microfacet_ggx_refraction_setup(
+              bsdf, allow_same_side_transmission);
         }
       }
 

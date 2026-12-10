@@ -4,6 +4,8 @@
 
 #include "shader_nodes.h"
 
+#include <limits>
+
 #include "kernel/svm/node_types.h"
 #include "kernel/svm/types.h"
 #include "kernel/types.h"
@@ -2519,6 +2521,7 @@ NODE_DEFINE(RefractionBsdfNode)
 
   SOCKET_IN_FLOAT(roughness, "Roughness", 0.0f);
   SOCKET_IN_FLOAT(IOR, "IOR", 0.3f);
+  SOCKET_BOOLEAN(allow_same_side_transmission, "Allow Same Side Transmission", false);
 
   SOCKET_OUT_CLOSURE(BSDF, "BSDF");
 
@@ -2538,11 +2541,15 @@ void RefractionBsdfNode::compile(SVMCompiler &compiler)
                         .roughness = compiler.input_float("Roughness"),
                         .ior = compiler.input_float("IOR"),
                         .normal_offset = compiler.input_link("Normal"),
+                        .allow_same_side_transmission = allow_same_side_transmission,
                     });
 }
 
 void RefractionBsdfNode::compile(OSLCompiler &compiler)
 {
+  if (allow_same_side_transmission) {
+    LOG_ERROR << "Shader graph: same-side transmission requires SVM";
+  }
   compiler.parameter(this, "distribution");
   compiler.add(this, "node_refraction_bsdf");
 }
@@ -7673,6 +7680,58 @@ void FloatCurveNode::compile(OSLCompiler &compiler)
   compiler.parameter(this, "max_x");
   compiler.parameter(this, "extrapolate");
   compiler.add(this, "node_float_curve");
+}
+
+/* Scanline UV */
+
+NODE_DEFINE(ScanlineUVNode)
+{
+  NodeType *type = NodeType::add("scanline_uv", create, NodeType::SHADER);
+
+  SOCKET_FLOAT_ARRAY(controls, "Controls", array<float>());
+  SOCKET_FLOAT(zero_tolerance, "Zero Tolerance", 1.0e-10f);
+  SOCKET_FLOAT(fallback_u, "Fallback U", 0.0f);
+  SOCKET_FLOAT(fallback_v, "Fallback V", 0.0f);
+
+  SOCKET_IN_VECTOR(position, "Position", zero_float3());
+  SOCKET_OUT_VECTOR(uv, "UV");
+  return type;
+}
+
+ScanlineUVNode::ScanlineUVNode() : ShaderNode(get_node_type()) {}
+
+void ScanlineUVNode::compile(SVMCompiler &compiler)
+{
+  // Bytecode addresses count signed integer words, with four words per control.
+  constexpr size_t max_control_words = std::numeric_limits<int>::max() / 2;
+  const bool valid = controls.size() >= 12 && controls.size() % 4 == 0 &&
+                     controls.size() <= max_control_words && std::isfinite(zero_tolerance) &&
+                     zero_tolerance >= 0.0f && std::isfinite(fallback_u) &&
+                     std::isfinite(fallback_v) &&
+                     std::all_of(controls.begin(), controls.end(), [](const float value) {
+                       return std::isfinite(value);
+                     });
+  if (!valid) {
+    LOG_ERROR << "Shader graph: invalid scanline UV controls or defaults";
+  }
+  const int size = valid ? int(controls.size()) : 0;
+  compiler.add_node(this,
+                    NODE_SCANLINE_UV,
+                    SVMNodeScanlineUV{.position = compiler.input_float3("Position"),
+                                      .table_size = uint(size / 4),
+                                      .zero_tolerance = valid ? zero_tolerance : 0.0f,
+                                      .fallback_u = valid ? fallback_u : 0.0f,
+                                      .fallback_v = valid ? fallback_v : 0.0f,
+                                      .out_offset = compiler.output("UV")});
+  for (int i = 0; i < size; i += 4) {
+    compiler.add_node_data_float4(
+        make_float4(controls[i], controls[i + 1], controls[i + 2], controls[i + 3]));
+  }
+}
+
+void ScanlineUVNode::compile(OSLCompiler & /*compiler*/)
+{
+  LOG_ERROR << "Shader graph: scanline UV requires SVM";
 }
 
 /* RGBRampNode */

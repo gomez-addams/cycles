@@ -847,6 +847,20 @@ struct SVMNodeRGBRamp {
 static_assert(alignof(SVMNodeRGBRamp) <= alignof(uint));
 static_assert(sizeof(SVMNodeRGBRamp) % sizeof(uint) == 0);
 
+/* NODE_SCANLINE_UV
+ * A packed XYUV row follows the fixed header for each control point. */
+struct SVMNodeScanlineUV {
+  SVMInputFloat3 position;
+  uint table_size;
+  float zero_tolerance;
+  float fallback_u;
+  float fallback_v;
+  SVMStackOffset out_offset;
+  uint8_t _pad[3];
+};
+static_assert(alignof(SVMNodeScanlineUV) <= alignof(uint));
+static_assert(sizeof(SVMNodeScanlineUV) % sizeof(uint) == 0);
+
 /* NODE_CURVES
  * Only covers the fixed header; variable-length table data follows. */
 struct SVMNodeCurves {
@@ -1098,7 +1112,8 @@ struct SVMNodeRefractionBsdfData {
   SVMInputFloat roughness;
   SVMInputFloat ior;
   SVMStackOffset normal_offset;
-  uint8_t _pad[3];
+  uint8_t allow_same_side_transmission;
+  uint8_t _pad[2];
 };
 static_assert(alignof(SVMNodeRefractionBsdfData) <= alignof(uint));
 static_assert(sizeof(SVMNodeRefractionBsdfData) % sizeof(uint) == 0);

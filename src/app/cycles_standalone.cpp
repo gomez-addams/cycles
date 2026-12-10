@@ -503,6 +503,11 @@ static void options_parse(const int argc, const char **argv)
     printf("Projection: cubic_atlas\n");
     printf("Output: depth_exr\n");
     printf("Output: cycles_field_input_v2\n");
+    printf("XML: light_visibility\n");
+    if (ssname == "svm") {
+      printf("Shader node: scanline_uv\n");
+      printf("Refraction BSDF: allow_same_side_transmission\n");
+    }
     exit(EXIT_SUCCESS);
   }
   else if (help || options.filepath.empty()) {

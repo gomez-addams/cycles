@@ -747,6 +747,7 @@ class RefractionBsdfNode : public BsdfNode {
 
   NODE_SOCKET_API(float, roughness)
   NODE_SOCKET_API(float, IOR)
+  NODE_SOCKET_API(bool, allow_same_side_transmission)
   NODE_SOCKET_API(ClosureType, distribution)
 };
 
@@ -1720,6 +1721,22 @@ class RGBRampNode : public ShaderNode {
   NODE_SOCKET_API_ARRAY(array<float>, ramp_alpha)
   NODE_SOCKET_API(float, fac)
   NODE_SOCKET_API(bool, interpolate)
+};
+
+class ScanlineUVNode : public ShaderNode {
+ public:
+  SHADER_NODE_CLASS(ScanlineUVNode)
+
+  NODE_SOCKET_API_ARRAY(array<float>, controls)
+  NODE_SOCKET_API(float3, position)
+  NODE_SOCKET_API(float, zero_tolerance)
+  NODE_SOCKET_API(float, fallback_u)
+  NODE_SOCKET_API(float, fallback_v)
+
+  ShaderNodeType shader_node_type() const override
+  {
+    return NODE_SCANLINE_UV;
+  }
 };
 
 class SetNormalNode : public ShaderNode {

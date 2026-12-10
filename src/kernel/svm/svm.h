@@ -66,6 +66,7 @@
 #include "kernel/svm/normal.h"
 #include "kernel/svm/radial_tiling.h"
 #include "kernel/svm/ramp.h"
+#include "kernel/svm/scanline_uv.h"
 #include "kernel/svm/scene_time.h"
 #include "kernel/svm/sepcomb_color.h"
 #include "kernel/svm/sepcomb_vector.h"
@@ -416,6 +417,23 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
       {
         const ccl_global auto &node = svm_node_get<SVMNodeRGBRamp>(kg, &offset);
         offset = svm_node_rgb_ramp(kg, stack, node, offset);
+      }
+      break;
+      SVM_CASE(NODE_SCANLINE_UV)
+      {
+        const ccl_global auto &node = svm_node_get<SVMNodeScanlineUV>(kg, &offset);
+        offset = svm_node_scanline_uv<float3>(kg, stack, node, offset);
+      }
+      break;
+      SVM_CASE(NODE_SCANLINE_UV_DERIVATIVE)
+      {
+        const ccl_global auto &node = svm_node_get<SVMNodeScanlineUV>(kg, &offset);
+        IF_NOT_KERNEL_NODES_FEATURE (VOLUME) {
+          offset = svm_node_scanline_uv<dual3>(kg, stack, node, offset);
+        }
+        else {
+          offset += 4 * node.table_size;
+        }
       }
       break;
       SVM_CASE(NODE_GAMMA)

@@ -117,6 +117,7 @@ struct MicrofacetBsdf {
   /* Fresnel model to apply, as well as the extra data for it.
    * For NONE and DIELECTRIC, no extra storage is needed, so the pointer is nullptr for them. */
   int fresnel_type;
+  bool allow_same_side_transmission;
   ccl_private void *fresnel;
 
   float3 T;
@@ -1003,7 +1004,12 @@ ccl_device int bsdf_microfacet_sample(KernelGlobals kg,
    * The same is done for other closures as well. */
   const float cos_NO = dot(N, *wo);
   const float cos_NgO = dot(Ng, *wo);
-  if ((cos_NgO < 0) != do_refract || (cos_NO < 0) != do_refract) {
+  /* An opt-in smooth refraction closure uses the shading normal for Snell
+   * transmission even when the result points to the geometric incident side.
+   * The path still carries the transmission label and its medium transition. */
+  const bool allow_same_side = do_refract && m_singular && CLOSURE_IS_REFRACTION(bsdf->type) &&
+                               bsdf->allow_same_side_transmission;
+  if (((cos_NgO < 0) != do_refract && !allow_same_side) || (cos_NO < 0) != do_refract) {
     return LABEL_NONE;
   }
 
@@ -1190,8 +1196,10 @@ ccl_device int bsdf_microfacet_ggx_setup(ccl_private MicrofacetBsdf *bsdf)
   return SR_BSDF | bsdf_microfacet_eval_flag(bsdf);
 }
 
-ccl_device int bsdf_microfacet_ggx_refraction_setup(ccl_private MicrofacetBsdf *bsdf)
+ccl_device int bsdf_microfacet_ggx_refraction_setup(
+    ccl_private MicrofacetBsdf *bsdf, const bool allow_same_side_transmission = false)
 {
+  bsdf->allow_same_side_transmission = allow_same_side_transmission;
   bsdf->alpha_x = saturatef(bsdf->alpha_x);
   bsdf->alpha_y = saturatef(bsdf->alpha_y);
 
@@ -1217,6 +1225,10 @@ ccl_device int bsdf_microfacet_ggx_glass_setup(ccl_private MicrofacetBsdf *bsdf)
 ccl_device void bsdf_microfacet_blur(ccl_private ShaderClosure *sc, const float roughness)
 {
   ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)sc;
+  if (CLOSURE_IS_REFRACTION(bsdf->type) && bsdf->allow_same_side_transmission) {
+    /* The opted-in interface describes a single deterministic Snell ray. */
+    return;
+  }
 
   bsdf->alpha_x = fmaxf(roughness, bsdf->alpha_x);
   bsdf->alpha_y = fmaxf(roughness, bsdf->alpha_y);
@@ -1265,8 +1277,10 @@ ccl_device int bsdf_microfacet_beckmann_setup(ccl_private MicrofacetBsdf *bsdf)
   return SR_BSDF | bsdf_microfacet_eval_flag(bsdf);
 }
 
-ccl_device int bsdf_microfacet_beckmann_refraction_setup(ccl_private MicrofacetBsdf *bsdf)
+ccl_device int bsdf_microfacet_beckmann_refraction_setup(
+    ccl_private MicrofacetBsdf *bsdf, const bool allow_same_side_transmission = false)
 {
+  bsdf->allow_same_side_transmission = allow_same_side_transmission;
   bsdf->alpha_x = saturatef(bsdf->alpha_x);
   bsdf->alpha_y = saturatef(bsdf->alpha_y);
 

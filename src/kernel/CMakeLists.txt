@@ -93,6 +93,7 @@ set(SRC_KERNEL_SVM_HEADERS
   svm/noisetex.h
   svm/normal.h
   svm/ramp.h
+  svm/scanline_uv.h
   svm/ramp_util.h
   svm/radial_tiling.h
   svm/radial_tiling_shared.h
