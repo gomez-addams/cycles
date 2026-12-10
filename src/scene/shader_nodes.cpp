@@ -4480,6 +4480,7 @@ NODE_DEFINE(LightPathNode)
   SOCKET_OUT_FLOAT(transparent_depth, "Transparent Depth");
   SOCKET_OUT_FLOAT(transmission_depth, "Transmission Depth");
   SOCKET_OUT_FLOAT(portal_depth, "Portal Depth");
+  SOCKET_OUT_FLOAT(receiver_light_set, "Receiver Light Set");
 
   return type;
 }
@@ -4642,10 +4643,23 @@ void LightPathNode::compile(SVMCompiler &compiler)
                           .out_offset = compiler.output("Portal Depth"),
                       });
   }
+
+  out = output("Receiver Light Set");
+  if (!out->links.empty()) {
+    compiler.add_node(this,
+                      NODE_LIGHT_PATH,
+                      SVMNodeLightPath{
+                          .path_type = NODE_LP_receiver_light_set,
+                          .out_offset = compiler.output("Receiver Light Set"),
+                      });
+  }
 }
 
 void LightPathNode::compile(OSLCompiler &compiler)
 {
+  if (!output("Receiver Light Set")->links.empty()) {
+    LOG_ERROR << "Shader graph: Light Path Receiver Light Set requires SVM";
+  }
   compiler.add(this, "node_light_path");
 }
 

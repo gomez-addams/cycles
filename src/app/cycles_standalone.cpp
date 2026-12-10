@@ -506,6 +506,7 @@ static void options_parse(const int argc, const char **argv)
     printf("XML: light_visibility\n");
     if (ssname == "svm") {
       printf("Shader node: scanline_uv\n");
+      printf("Light Path: receiver_light_set\n");
       printf("Refraction BSDF: allow_same_side_transmission\n");
     }
     exit(EXIT_SUCCESS);

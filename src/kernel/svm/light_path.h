@@ -11,6 +11,26 @@ CCL_NAMESPACE_BEGIN
 
 /* Light Path Node */
 
+ccl_device_inline float svm_light_path_receiver_set(KernelGlobals kg, ConstIntegratorState state)
+{
+#ifdef __LIGHT_LINKING__
+  if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_LINKING) {
+    const int object = INTEGRATOR_STATE(state, path, mis_ray_object);
+    if (object != OBJECT_NONE) {
+      return float(kernel_data_fetch(objects, object).receiver_light_set);
+    }
+  }
+#endif
+  return 0.0f;
+}
+
+ccl_device_inline float svm_light_path_receiver_set(KernelGlobals /*kg*/,
+                                                   ConstIntegratorShadowState /*state*/)
+{
+  return 0.0f;
+}
+
+
 template<uint64_t node_feature_mask, typename ConstIntegratorGenericState>
 ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
                                              ConstIntegratorGenericState state,
@@ -89,6 +109,12 @@ ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
         info = (float)integrator_state_transmission_bounce(state, path_flag);
       }
       break;
+    case NODE_LP_receiver_light_set: {
+      IF_KERNEL_NODES_FEATURE (LIGHT_PATH) {
+        info = svm_light_path_receiver_set(kg, state);
+      }
+      break;
+    }
     case NODE_LP_ray_portal:
       IF_KERNEL_NODES_FEATURE (LIGHT_PATH) {
         info = (float)integrator_state_portal_bounce(kg, state, path_flag);

@@ -677,6 +677,9 @@ static void xml_read_light(XMLReadState &state, const xml_node node)
   int visibility = default_visibility;
   xml_read_int(&visibility, node, "visibility");
   object->set_visibility(visibility & default_visibility);
+  if (const auto membership = node.attribute("light_set_membership")) {
+    object->set_light_set_membership(membership.as_ullong());
+  }
   object->set_geometry(light);
 
   xml_read_node(state, light, node);
