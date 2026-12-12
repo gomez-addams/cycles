@@ -243,9 +243,11 @@ KERNEL_STRUCT_MEMBER(integrator, int, use_surface_guiding)
 KERNEL_STRUCT_MEMBER(integrator, int, use_volume_guiding)
 KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_direct_light)
 KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_mis_weights)
-/* Reuse the padding before float2 to preserve host and Metal offsets. */
 KERNEL_STRUCT_MEMBER(integrator, int, native_surface_recursion_limit)
-
+KERNEL_STRUCT_MEMBER(integrator, int, use_reflection_visibility_history)
+/* The host float2 has scalar alignment; Metal float2 requires 8 bytes. */
+KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE
+KERNEL_STRUCT_MEMBER(integrator, int, pixel_jitter_padding)
 KERNEL_STRUCT_MEMBER(integrator, float2, pixel_jitter)
 KERNEL_STRUCT_END(KernelIntegrator)
 

@@ -64,6 +64,7 @@ NODE_DEFINE(Integrator)
   SOCKET_INT(transparent_min_bounce, "Transparent Min Bounce", 0);
   SOCKET_INT(transparent_max_bounce, "Transparent Max Bounce", 7);
   SOCKET_INT(native_surface_recursion_limit, "Native Surface Recursion Limit", -1);
+  SOCKET_BOOLEAN(use_reflection_visibility_history, "Use Reflection Visibility History", false);
   SOCKET_BOOLEAN(native_fog_disable_indirect, "Native Fog Disable Indirect", false);
   SOCKET_BOOLEAN(native_balanced_suns, "Native Balanced Suns", false);
 
@@ -240,6 +241,7 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
    * scene. */
   kintegrator->transparent_max_bounce = transparent_max_bounce;
   kintegrator->native_surface_recursion_limit = native_surface_recursion_limit;
+  kintegrator->use_reflection_visibility_history = use_reflection_visibility_history;
   dscene->data.native_fog_disable_indirect = native_fog_disable_indirect;
 
   kintegrator->ao_bounces = (ao_factor != 0.0f) ? ao_bounces : 0;

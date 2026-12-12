@@ -411,6 +411,15 @@ static bool scene_init()
     field_input_straight = xml_read_file(
         options.scene, options.filepath.c_str(), !options.field_input_filepath.empty());
   }
+  if (options.scene->integrator->get_use_reflection_visibility_history()) {
+    const DeviceType device_type = options.session_params.device.type;
+    if (device_type == DEVICE_CPU) {
+      options.scene->params.bvh_layout = BVH_LAYOUT_BVH2;
+    }
+    else if (device_type != DEVICE_METAL) {
+      throw std::invalid_argument("Reflection visibility history requires CPU or Metal rendering.");
+    }
+  }
   if (!options.native_parent_filepath.empty()) {
     if (options.scene->camera->get_aperturesize() != 0.0f ||
         options.scene->need_motion() != Scene::MOTION_NONE)
@@ -899,6 +908,7 @@ static void options_parse(const int argc, const char **argv)
     printf("Projection: central_cylindrical_clip_v\n");
     printf("Projection: central_cylindrical_clip_v_alpha\n");
     printf("Shader: native_direct_specular\n");
+    printf("XML: reflection_visibility_history_v2\n");
     printf("Camera: native_pinhole_projection\n");
     printf("Camera: panorama_world_stereo\n");
     printf("Light: native_surface_lobe_gains\n");

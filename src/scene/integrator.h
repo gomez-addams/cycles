@@ -55,6 +55,7 @@ class Integrator : public Node {
   NODE_SOCKET_API(int, transparent_min_bounce)
   NODE_SOCKET_API(int, transparent_max_bounce)
   NODE_SOCKET_API(int, native_surface_recursion_limit)
+  NODE_SOCKET_API(bool, use_reflection_visibility_history)
   NODE_SOCKET_API(bool, native_fog_disable_indirect)
   NODE_SOCKET_API(bool, native_balanced_suns)
 

@@ -328,7 +328,8 @@ bool Object::is_traceable() const
 
 uint Object::visibility_for_tracing() const
 {
-  assert((visibility & ~uint(PATH_RAY_VISIBILITY_OBJECT_ALL)) == 0);
+  assert((visibility & ~uint(PATH_RAY_VISIBILITY_OBJECT_ALL |
+                             PATH_RAY_VISIBILITY_REFLECTION_DISABLED)) == 0);
   return SHADOW_CATCHER_OBJECT_VISIBILITY(is_shadow_catcher, visibility);
 }
 

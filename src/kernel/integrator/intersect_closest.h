@@ -363,7 +363,13 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
   integrator_state_read_ray(state, &ray);
   kernel_assert(ray.tmax != 0.0f);
 
-  const uint visibility = path_state_ray_visibility(state);
+  uint visibility = path_state_ray_visibility(state);
+  if (kernel_data.integrator.use_reflection_visibility_history &&
+      INTEGRATOR_STATE(state, path, glossy_bounce) > 0 &&
+      !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_DIFFUSE_ANCESTOR))
+  {
+    visibility |= PATH_RAY_VISIBILITY_REFLECTION_HISTORY;
+  }
   const int last_isect_prim = INTEGRATOR_STATE(state, isect, prim);
   const int last_isect_object = INTEGRATOR_STATE(state, isect, object);
 

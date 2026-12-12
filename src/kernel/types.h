@@ -186,11 +186,21 @@ enum PathRayVisibilityFlag : uint32_t {
    * NOTE: SHADOW_CATCHER and OSL macros below assume there are no more than 16 visibility bits. */
   PATH_RAY_VISIBILITY_OBJECT_ALL = (PATH_RAY_VISIBILITY_ALL | PATH_RAY_VISIBILITY_RAYCAST),
 
+  /* Object flag checked on reflection paths when reflection history is enabled. */
+  PATH_RAY_VISIBILITY_REFLECTION_DISABLED = (1U << 8U),
+
   /* Special flag to tag unaligned BVH nodes.
    * Only set and used in BVH nodes to distinguish how to interpret bounding box information stored
    * in the node (either it should be intersected as AABB or as OBB). */
   PATH_RAY_VISIBILITY_NODE_UNALIGNED = (1U << 15U),
+  /* Traversal constraint, never included in object or node visibility. */
+  PATH_RAY_VISIBILITY_REFLECTION_HISTORY = (1U << 31U),
 };
+
+/* Shared by software traversal and MetalRT candidate callbacks. */
+#define PATH_RAY_REFLECTION_HISTORY_EXCLUDES(ray_visibility, object_visibility) \
+  (((ray_visibility) & PATH_RAY_VISIBILITY_REFLECTION_HISTORY) && \
+   ((object_visibility) & PATH_RAY_VISIBILITY_REFLECTION_DISABLED))
 
 /* Stored as uint8_t in the integrator state. */
 static_assert(PATH_RAY_VISIBILITY_ALL <= 0xff);

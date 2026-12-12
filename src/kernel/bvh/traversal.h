@@ -131,6 +131,12 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
                                         kernel_data_fetch(prim_object, prim_addr) :
                                         object;
             const int prim = kernel_data_fetch(prim_index, prim_addr);
+            if ((visibility & PATH_RAY_VISIBILITY_REFLECTION_HISTORY) &&
+                PATH_RAY_REFLECTION_HISTORY_EXCLUDES(
+                    visibility, kernel_data_fetch(objects, prim_object).visibility))
+            {
+              continue;
+            }
             if (intersection_skip_self_shadow(ray->self, prim_object, prim)) {
               continue;
             }
