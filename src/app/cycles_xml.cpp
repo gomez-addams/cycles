@@ -840,6 +840,10 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
 
 /* Light */
 
+static float3 xml_read_native_fog_vector(const xml_attribute attr,
+                                        const bool signed_components,
+                                        const char *error);
+
 static void xml_read_light(XMLReadState &state, const xml_node node)
 {
   Scene *scene = state.scene;
