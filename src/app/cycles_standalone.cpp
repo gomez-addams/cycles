@@ -947,6 +947,7 @@ static void options_parse(const int argc, const char **argv)
       printf("XML: native_global_shadow_sidedness\n");
       printf("XML: native_mixed_volumes\n");
     printf("XML: native_bounded_mist\n");
+    printf("XML: native_bounded_clouds\n");
       printf("Output: cycles_field_input_v3_straight\n");
       printf("Refraction BSDF: allow_same_side_transmission\n");
     }

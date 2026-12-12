@@ -309,6 +309,70 @@ ccl_device NativeFogTransmission native_mist_transmission(
   return result;
 }
 
+ccl_device NativeFogTransmission native_clouds_transmission(
+    KernelGlobals kg,
+    const ccl_global KernelNativeGlobalVolume &volume,
+    const ccl_private Ray *ray,
+    const float start,
+    const float span)
+{
+  NativeFogTransmission result = {one_spectrum(), 1.0f};
+  if (span <= 1.0e-5f) {
+    return result;
+  }
+  const uint offset = volume.native_mist.offset + NATIVE_MIST_DATA_SIZE;
+  const float3 center = make_float3(kernel_data_fetch(native_volume_data, offset),
+                                    kernel_data_fetch(native_volume_data, offset + 1),
+                                    kernel_data_fetch(native_volume_data, offset + 2));
+  const float3 radii = make_float3(kernel_data_fetch(native_volume_data, offset + 3),
+                                   kernel_data_fetch(native_volume_data, offset + 4),
+                                   kernel_data_fetch(native_volume_data, offset + 5));
+  const float distance = kernel_data_fetch(native_volume_data, offset + 6);
+  const float intensity = kernel_data_fetch(native_volume_data, offset + 7);
+  const float coverage = kernel_data_fetch(native_volume_data, offset + 8);
+  const float hard_edge = 1.0f - kernel_data_fetch(native_volume_data, offset + 9);
+  const float transmission = kernel_data_fetch(native_volume_data, offset + 10);
+  const float count = clamp(kernel_data_fetch(native_volume_data, offset + 11), 0.0f, 1.0f) * 10.0f;
+  const float interval = count <= 1.0e-5f ? 1.0f : 1.0f / count;
+  const float3 origin = make_float3(kernel_data_fetch(native_volume_data, offset + 12),
+                                    kernel_data_fetch(native_volume_data, offset + 13),
+                                    kernel_data_fetch(native_volume_data, offset + 14));
+  const float3 row_x = make_float3(kernel_data_fetch(native_volume_data, offset + 15),
+                                   kernel_data_fetch(native_volume_data, offset + 16),
+                                   kernel_data_fetch(native_volume_data, offset + 17));
+  const float3 row_y = make_float3(kernel_data_fetch(native_volume_data, offset + 18),
+                                   kernel_data_fetch(native_volume_data, offset + 19),
+                                   kernel_data_fetch(native_volume_data, offset + 20));
+  const float3 row_z = make_float3(kernel_data_fetch(native_volume_data, offset + 21),
+                                   kernel_data_fetch(native_volume_data, offset + 22),
+                                   kernel_data_fetch(native_volume_data, offset + 23));
+  /* Subtract the world-space shader origin before advancing the sample along the ray. */
+  const float3 relative_origin = ray->P - origin;
+  float previous = 0.0f;
+  float edge = 0.0f;
+  for (float step = interval; step <= 1.001f; step += interval) {
+    const float3 world = relative_origin + ray->D * (start + span * step);
+    float3 point = make_float3(dot(row_x, world), dot(row_y, world), dot(row_z, world));
+    point -= center;
+    const float radius = clamp(len((point - center) / radii), 0.2f, 1.0f);
+    const float curve = max(0.0f, (radius - 0.8f) * 5.0f);
+    const float falloff = powf((1.0f - radius) * radius + radius * radius, coverage) +
+                          curve * curve;
+    const float plasma = native_mist_field(kg, volume, point * (100.0f / distance));
+    const float density = max(0.0f, (plasma + (1.0f - falloff) * hard_edge) / (1.0f + hard_edge));
+    const float radial = (8.5f - radius) * radius + radius * radius;
+    edge += (1.0f - density) * min(1.0f, radial * radial) * (step - previous) * 1.5f;
+    previous = step;
+  }
+  const float x = clamp(edge, 0.0f, 1.0f);
+  const float edge_response = 3.0f * transmission * (1.0f - x) * (1.0f - x) * x +
+                              x * x * x * (3.0f * (1.0f - transmission) * (1.0f - x) + 1.0f);
+  const float value = powf(clamp(edge_response, 0.0f, 1.0f), 4.0f * intensity);
+  result.color = make_spectrum(value);
+  result.scalar = value;
+  return result;
+}
+
 template<const bool shadow>
 ccl_device_inline NativeFogTransmission native_object_volume_transmission(
     KernelGlobals kg,
@@ -324,7 +388,9 @@ ccl_device_inline NativeFogTransmission native_object_volume_transmission(
   if (object.native_fog_flags & NATIVE_VOLUME_MIST) {
     const ccl_global KernelNativeGlobalVolume &mist =
         kernel_data_fetch(native_global_volumes, object.native_mist.index);
-    return native_mist_transmission(kg, mist, ray, start, 0.0f, span);
+    return (mist.native_fog_flags & NATIVE_VOLUME_CLOUDS) ?
+               native_clouds_transmission(kg, mist, ray, start, span) :
+               native_mist_transmission(kg, mist, ray, start, 0.0f, span);
   }
   if (object.native_fog_flags & NATIVE_VOLUME_HAZE) {
     return native_haze_transmission(

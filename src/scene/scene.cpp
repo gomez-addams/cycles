@@ -612,7 +612,14 @@ void Scene::update_kernel_features()
     }
   }
 
+  bool has_native_shadow_through = false;
+  bool has_clouds = false;
   for (Object *object : objects) {
+    if (object->native_bounded_mist &&
+        (object->native_bounded_mist->volume.native_fog_flags & NATIVE_VOLUME_CLOUDS))
+    {
+      has_clouds = true;
+    }
     if (object->get_native_fog_density() >= 0.0f) {
       kernel_features |= KERNEL_FEATURE_NATIVE_FOG;
       if (background->get_transparent()) {
@@ -657,10 +664,10 @@ void Scene::update_kernel_features()
       if (light->get_use_caustics()) {
         has_caustics_light = true;
       }
-      if (!native_global_volumes.empty() && light->get_light_type() == LIGHT_SUN &&
+      if (light->get_light_type() == LIGHT_SUN &&
           static_cast<const SunLight *>(light)->get_native_shadow_through_threshold() >= 0.0f)
       {
-        kernel_features |= KERNEL_FEATURE_NATIVE_SHADOW_THROUGH;
+        has_native_shadow_through = true;
       }
     }
     if (object->has_light_linking()) {
@@ -669,6 +676,9 @@ void Scene::update_kernel_features()
     if (object->has_shadow_linking()) {
       kernel_features |= KERNEL_FEATURE_SHADOW_LINKING;
     }
+  }
+  if (has_native_shadow_through && (!native_global_volumes.empty() || has_clouds)) {
+    kernel_features |= KERNEL_FEATURE_NATIVE_SHADOW_THROUGH;
   }
 
   dscene.data.integrator.use_caustics = false;

@@ -1431,7 +1431,7 @@ static uint xml_native_mist_hex_digit(const char digit)
   throw std::invalid_argument("Native global Mist tables require lowercase hexadecimal bytes.");
 }
 
-static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node)
+static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node, const bool clouds = false)
 {
   if (node.first_child()) {
     throw std::invalid_argument("Native Mist descriptor cannot contain child nodes.");
@@ -1440,7 +1440,12 @@ static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node)
     const string name = attr.name();
     if (name != "density" && name != "color" && name != "size" && name != "detail" &&
         name != "speed" && name != "seed" && name != "evolving" && name != "time" &&
-        name != "min_depth" && name != "max_depth" && name != "cast_shadows" && name != "tables")
+        name != "min_depth" && name != "max_depth" && name != "cast_shadows" && name != "tables" &&
+        !(clouds && (name == "intensity" || name == "coverage" || name == "hard_edge" ||
+                     name == "transmission" || name == "resolution" || name == "center" ||
+                     name == "radii" || name == "distance" || name == "origin" ||
+                     (name.size() == 3 && name[0] == 'm' && name[1] >= '0' && name[1] <= '2' &&
+                      name[2] >= '0' && name[2] <= '2'))))
     {
       throw std::invalid_argument("Unsupported native global Mist attribute: " + name);
     }
@@ -1480,19 +1485,23 @@ static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node)
   volume.native_fog_flags = NATIVE_VOLUME_MIST | (evolving ? NATIVE_MIST_EVOLVING : 0) |
                             (cast_shadows ? NATIVE_VOLUME_CAST_SHADOWS : 0);
   volume.native_mist.seed = uint(seed);
-  volume.native_mist.time = time;
+  volume.native_mist.time = clouds ? (evolving ? time * (speed / 10.0f) : 0.0f) : time;
+  if (clouds) {
+    volume.native_fog_flags |= NATIVE_VOLUME_CLOUDS | NATIVE_MIST_EVOLVING;
+  }
   volume.native_mist.density = float(double(density) * double(density) * 0.01);
   if (!std::isfinite(volume.native_mist.density)) {
     throw std::invalid_argument("Native global Mist density is out of range.");
   }
 
-  entry.mist.resize(NATIVE_MIST_DATA_SIZE);
+  entry.mist.resize(NATIVE_MIST_DATA_SIZE + (clouds ? 24 : 0));
   entry.mist[0] = color.x;
   entry.mist[1] = color.y;
   entry.mist[2] = color.z;
   /* Retain the authored field's float scale and normalized octave weights. */
   const float inverse_size = 1.0f / size;
-  const float inverse_time = evolving && speed != 0.0f ? 1.0f / float(10.0 / speed) : 0.0f;
+  const float inverse_time = clouds ? 1.0f / float(1.0 / speed) :
+      (evolving ? 1.0f / float(10.0 / speed) : 0.0f);
   const float roughness = 1.0f - (1.0f - detail);
   float scale = 1.0f;
   float weight = 0.5f;
@@ -1501,7 +1510,8 @@ static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node)
     const uint offset = 3 + octave * NATIVE_MIST_OCTAVE_SIZE;
     const float spatial_scale = inverse_size * float(1.0 / scale);
     const float time_scale = inverse_time * (spatial_scale * size);
-    if (!std::isfinite(spatial_scale) || !std::isfinite(time * time_scale)) {
+    if (!std::isfinite(spatial_scale) || !std::isfinite(time_scale) ||
+        !std::isfinite(volume.native_mist.time * time_scale)) {
       throw std::invalid_argument("Native global Mist octave coordinates are out of range.");
     }
     entry.mist[offset] = spatial_scale;
@@ -1517,6 +1527,40 @@ static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node)
   for (uint i = 0; i < NATIVE_MIST_TABLE_SIZE; i++) {
     entry.mist[NATIVE_MIST_TABLE_OFFSET + i] = float(
         (xml_native_mist_hex_digit(tables[2 * i]) << 4u) | xml_native_mist_hex_digit(tables[2 * i + 1]));
+  }
+  if (clouds) {
+    if (size != 100.0f || density != 0.0f || color.x != 1.0f || color.y != 1.0f ||
+        color.z != 1.0f || volume.min_depth != 0.0f || volume.max_depth != FLT_MAX) {
+      throw std::invalid_argument("Native bounded Clouds requires fixed field scale and unrestricted depth.");
+    }
+    const float3 center = xml_read_native_fog_vector(node.attribute("center"), true,
+                                                       "Invalid native Clouds center.");
+    const float3 radii = xml_read_native_fog_vector(node.attribute("radii"), false,
+                                                      "Invalid native Clouds radii.");
+    const float3 origin = xml_read_native_fog_vector(node.attribute("origin"), true,
+                                                       "Invalid native Clouds origin.");
+    const float distance = xml_native_mist_float(node.attribute("distance"));
+    const float intensity = xml_native_mist_float(node.attribute("intensity"));
+    const float coverage = xml_native_mist_float(node.attribute("coverage"));
+    const float hard_edge = xml_native_mist_float(node.attribute("hard_edge"));
+    const float transmission = xml_native_mist_float(node.attribute("transmission"));
+    const float resolution = xml_native_mist_float(node.attribute("resolution"));
+    if (radii.x <= 0.0f || radii.y <= 0.0f || radii.z <= 0.0f || distance <= 0.0f ||
+        intensity < 0.0f || coverage < 0.0f || hard_edge < 0.0f || hard_edge > 1.0f ||
+        transmission < 0.0f || transmission > 1.0f) {
+      throw std::invalid_argument("Invalid native bounded Clouds parameters.");
+    }
+    const float shape[] = {center.x, center.y, center.z, radii.x, radii.y, radii.z,
+                           distance, intensity, coverage, hard_edge, transmission, resolution,
+                           origin.x, origin.y, origin.z};
+    std::copy(std::begin(shape), std::end(shape), entry.mist.data() + NATIVE_MIST_DATA_SIZE);
+    for (int row = 0; row < 3; row++) {
+      for (int column = 0; column < 3; column++) {
+        const string name = string_printf("m%d%d", row, column);
+        entry.mist[NATIVE_MIST_DATA_SIZE + 15 + row * 3 + column] =
+            xml_native_mist_float(node.attribute(name.c_str()));
+      }
+    }
   }
   return entry;
 }
@@ -1543,7 +1587,8 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
 
   xml_node mist;
   for (const xml_node child : node.children()) {
-    if (string_iequals(child.name(), "native_bounded_mist")) {
+    if (string_iequals(child.name(), "native_bounded_mist") ||
+        string_iequals(child.name(), "native_bounded_clouds")) {
       if (mist) {
         throw std::invalid_argument("Native bounded Mist requires one descriptor per object.");
       }
@@ -1554,14 +1599,19 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
     if (node.attribute("native_fog_density") || xml_has_native_haze(node)) {
       throw std::invalid_argument("Native bounded Mist requires its own volume boundary.");
     }
-    auto entry = xml_parse_native_mist(mist);
+    const bool clouds = string_iequals(mist.name(), "native_bounded_clouds");
+    const auto stack = node.attribute("native_bounded_mist_surface_stack");
+    const bool surface_stack = stack && xml_read_native_fog_bool(stack);
+    if (clouds && !surface_stack) {
+      throw std::invalid_argument("Native bounded Clouds requires a volume-only boundary.");
+    }
+    auto entry = xml_parse_native_mist(mist, clouds);
     if (entry.volume.min_depth != 0.0f || entry.volume.max_depth != FLT_MAX) {
       throw std::invalid_argument("Native bounded Mist currently requires unrestricted depth.");
     }
     object->native_bounded_mist = make_unique<Scene::NativeGlobalVolume>(std::move(entry));
     object->set_native_fog_density(0.0f);
-    const auto stack = node.attribute("native_bounded_mist_surface_stack");
-    object->set_native_fog_surface_stack(stack && xml_read_native_fog_bool(stack));
+    object->set_native_fog_surface_stack(surface_stack);
   }
 
   if (const auto two_sided = node.attribute("native_shadow_two_sided")) {
@@ -1681,7 +1731,8 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
     else if (string_iequals(node.name(), "native_global_mist")) {
       xml_read_native_global_mist(state, node);
     }
-    else if (string_iequals(node.name(), "native_bounded_mist")) {
+    else if (string_iequals(node.name(), "native_bounded_mist") ||
+             string_iequals(node.name(), "native_bounded_clouds")) {
       if (!string_iequals(node.parent().name(), "object")) {
         throw std::invalid_argument("Native bounded Mist requires an object descriptor.");
       }

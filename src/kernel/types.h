@@ -1502,6 +1502,7 @@ enum NativeFogFlag : uint {
   NATIVE_RAYDIOSITY_RECEIVER = (1u << 6),
   NATIVE_VOLUME_MIST = (1u << 7),
   NATIVE_MIST_EVOLVING = (1u << 8),
+  NATIVE_VOLUME_CLOUDS = (1u << 9),
 };
 /* Native Fog reflection records store ambient RGB, direct RGB, then positional tint RGB. */
 enum NativeFogReflectionLayout : uint {
