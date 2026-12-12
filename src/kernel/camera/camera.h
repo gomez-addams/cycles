@@ -389,12 +389,63 @@ ccl_device_inline float3 camera_panorama_position(ccl_constant KernelCamera *cam
   return transform_perspective(&rastertocamera, make_float3(x, y, 0.0f));
 }
 
+ccl_device_inline void camera_world_stereo_direction(ccl_constant KernelCamera *cam,
+                                                     const float x,
+                                                     const float y,
+                                                     ccl_private float3 *offset,
+                                                     ccl_private float3 *direction)
+{
+  const float3 uv = camera_panorama_position(cam, x, y);
+  const float u = clamp(uv.x, 0.0f, 1.0f);
+  const float top_y = 1.0f - uv.y;
+  const bool left = top_y < 0.5f;
+  const float v = clamp((left ? top_y : top_y - 0.5f) * 2.0f, 0.0f, 1.0f);
+  const float theta = u * M_2PI_F - M_PI_F;
+  const float phi = M_PI_2_F - v * M_PI_F;
+  const float theta_sin = sinf(theta);
+  const float theta_cos = cosf(theta);
+  const float phi_cos = cosf(phi);
+  const float separation = cam->world_stereo_half_eye_distance * (left ? -1.0f : 1.0f);
+  *offset = make_float3(theta_cos * separation, 0.0f, theta_sin * separation);
+  *direction = make_float3(theta_sin * phi_cos, sinf(phi), -theta_cos * phi_cos);
+}
+
 ccl_device_inline Spectrum camera_sample_panorama(ccl_constant KernelCamera *cam,
                                                   const ccl_global DecomposedTransform *cam_motion,
                                                   const float2 raster,
                                                   const float2 rand_lens,
                                                   ccl_private Ray *ray)
 {
+  if (cam->panorama_type == PANORAMA_WORLD_STEREO) {
+    float3 offset, direction;
+    camera_world_stereo_direction(cam, raster.x, raster.y, &offset, &direction);
+    Transform cameratoworld = cam->cameratoworld;
+    if (cam->num_motion_steps) {
+      transform_motion_array_interpolate(
+          &cameratoworld, cam_motion, cam->num_motion_steps, ray->time);
+    }
+    ray->P = transform_point(&cameratoworld, zero_float3()) + offset;
+    ray->D = direction;
+#ifdef __RAY_DIFFERENTIALS__
+    float3 offset_x, direction_x, offset_y, direction_y;
+    camera_world_stereo_direction(
+        cam, raster.x + 1.0f, raster.y, &offset_x, &direction_x);
+    camera_world_stereo_direction(
+        cam, raster.x, raster.y + 1.0f, &offset_y, &direction_y);
+    differential3 dP, dD;
+    dP.dx = offset_x - offset;
+    dP.dy = offset_y - offset;
+    dD.dx = direction_x - direction;
+    dD.dy = direction_y - direction;
+    ray->dP = differential_make_compact(dP) * cam->differential_scale;
+    ray->dD = differential_make_compact(dD) * cam->differential_scale;
+#endif
+    ray->P += cam->nearclip * ray->D;
+    ray->dP += cam->nearclip * ray->dD;
+    ray->tmin = 0.0f;
+    ray->tmax = cam->cliplength;
+    return one_spectrum();
+  }
   float3 Pcamera = camera_panorama_position(cam, raster.x, raster.y);
   float2 wrap = zero_float2();
   if (cam->panorama_type == PANORAMA_CENTRAL_CYLINDRICAL &&
@@ -506,6 +557,13 @@ ccl_device_inline Spectrum camera_sample(KernelGlobals kg,
     const int filter_table_offset = kernel_data.tables.filter_table_offset;
     raster.x += lookup_table_read(kg, filter_uv.x, filter_table_offset, FILTER_TABLE_SIZE);
     raster.y += lookup_table_read(kg, filter_uv.y, filter_table_offset, FILTER_TABLE_SIZE);
+    if (kernel_data.cam.type == CAMERA_PANORAMA &&
+        kernel_data.cam.panorama_type == PANORAMA_WORLD_STEREO)
+    {
+      /* Filtered samples are centered on the source's integer top-down raster. */
+      raster.x -= 0.5f;
+      raster.y += 0.5f;
+    }
   }
   else {
     raster += -kernel_data.integrator.pixel_jitter;

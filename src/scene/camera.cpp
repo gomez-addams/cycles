@@ -94,6 +94,7 @@ NODE_DEFINE(Camera)
   panorama_type_enum.insert("panorama_central_cylindrical", PANORAMA_CENTRAL_CYLINDRICAL);
   panorama_type_enum.insert("fisheye_orthographic", PANORAMA_FISHEYE_ORTHOGRAPHIC);
   panorama_type_enum.insert("panorama_cubic_atlas", PANORAMA_CUBIC_ATLAS);
+  panorama_type_enum.insert("panorama_world_stereo", PANORAMA_WORLD_STEREO);
   SOCKET_ENUM(panorama_type, "Panorama Type", panorama_type_enum, PANORAMA_EQUIRECTANGULAR);
 
   SOCKET_FLOAT(fisheye_fov, "Fisheye FOV", M_PI_F);
@@ -122,6 +123,7 @@ NODE_DEFINE(Camera)
   SOCKET_FLOAT(central_cylindrical_range_v_max, "Central Cylindrical Range V Max", 1.0f);
   SOCKET_FLOAT(central_cylindrical_clip_v_min, "Central Cylindrical Clip V Min", 0.0f);
   SOCKET_FLOAT(central_cylindrical_clip_v_max, "Central Cylindrical Clip V Max", 0.0f);
+  SOCKET_FLOAT(world_stereo_half_eye_distance, "World Stereo Half Eye Distance", 0.0f);
 
   static NodeEnum stereo_eye_enum;
   stereo_eye_enum.insert("none", STEREO_NONE);
@@ -493,6 +495,7 @@ void Camera::update(Scene *scene)
                                                 central_cylindrical_range_v_max);
   kcam->central_cylindrical_clip_v_min = central_cylindrical_clip_v_min;
   kcam->central_cylindrical_clip_v_max = central_cylindrical_clip_v_max;
+  kcam->world_stereo_half_eye_distance = world_stereo_half_eye_distance;
 
   switch (stereo_eye) {
     case STEREO_LEFT:
@@ -738,7 +741,14 @@ BoundBox Camera::viewplane_bounds_get()
 
   if (camera_type == CAMERA_PANORAMA || camera_type == CAMERA_CUSTOM) {
     const float extend = max_aperture_size + nearclip;
-    if (use_spherical_stereo == false) {
+    if (camera_type == CAMERA_PANORAMA && panorama_type == PANORAMA_WORLD_STEREO) {
+      const float3 center = make_float3(cameratoworld.x.w, cameratoworld.y.w, cameratoworld.z.w);
+      const float half_eye = fabsf(world_stereo_half_eye_distance);
+      const float3 extent = make_float3(half_eye, 0.0f, half_eye);
+      bounds.grow(center - extent, extend);
+      bounds.grow(center + extent, extend);
+    }
+    else if (use_spherical_stereo == false) {
       bounds.grow(make_float3(cameratoworld.x.w, cameratoworld.y.w, cameratoworld.z.w), extend);
     }
     else {

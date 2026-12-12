@@ -584,6 +584,7 @@ enum PanoramaType {
   PANORAMA_CENTRAL_CYLINDRICAL = 6,
   PANORAMA_FISHEYE_ORTHOGRAPHIC = 7,
   PANORAMA_CUBIC_ATLAS = 8,
+  PANORAMA_WORLD_STEREO = 9,
   PANORAMA_NUM_TYPES,
 };
 
@@ -1235,7 +1236,7 @@ struct KernelCamera {
 
   float central_cylindrical_clip_v_min;
   float central_cylindrical_clip_v_max;
-  int pad3;
+  float world_stereo_half_eye_distance;
 
   /* panorama */
   int panorama_type;
