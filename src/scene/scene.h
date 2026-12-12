@@ -165,6 +165,7 @@ class Scene : public NodeOwner {
   struct NativeGlobalVolume {
     KernelNativeGlobalVolume volume;
     array<float> haze;
+    array<float> mist;
     float3 fog_ambient;
     float3 fog_direct;
     float3 fog_positional_tint;

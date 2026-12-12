@@ -1346,6 +1346,118 @@ static void xml_read_native_global_volume(XMLReadState &state, const xml_node no
   state.scene->native_global_volumes.push_back(std::move(entry));
 }
 
+static float xml_native_mist_float(const xml_attribute attr)
+{
+  const char *start = attr.value();
+  char *end = nullptr;
+  const float value = std::strtof(start, &end);
+  if (end == start || *end != '\0' || !std::isfinite(value)) {
+    throw std::invalid_argument("Native global Mist requires finite numeric attributes.");
+  }
+  return value;
+}
+
+static uint xml_native_mist_hex_digit(const char digit)
+{
+  if (digit >= '0' && digit <= '9') {
+    return uint(digit - '0');
+  }
+  if (digit >= 'a' && digit <= 'f') {
+    return uint(digit - 'a' + 10);
+  }
+  throw std::invalid_argument("Native global Mist tables require lowercase hexadecimal bytes.");
+}
+
+static void xml_read_native_global_mist(XMLReadState &state, const xml_node node)
+{
+  if (!string_iequals(node.parent().name(), "cycles") || node.first_child()) {
+    throw std::invalid_argument("Native global Mist requires a top-level descriptor.");
+  }
+  for (const xml_attribute attr : node.attributes()) {
+    const string name = attr.name();
+    if (name != "density" && name != "color" && name != "size" && name != "detail" &&
+        name != "speed" && name != "seed" && name != "evolving" && name != "time" &&
+        name != "min_depth" && name != "max_depth" && name != "cast_shadows" && name != "tables")
+    {
+      throw std::invalid_argument("Unsupported native global Mist attribute: " + name);
+    }
+  }
+
+  const float density = xml_native_mist_float(node.attribute("density"));
+  const float size = xml_native_mist_float(node.attribute("size"));
+  const float detail = xml_native_mist_float(node.attribute("detail"));
+  const float speed = xml_native_mist_float(node.attribute("speed"));
+  const float time = xml_native_mist_float(node.attribute("time"));
+  const float3 color = xml_read_native_fog_vector(
+      node.attribute("color"), false, "Native global Mist requires finite nonnegative RGB.");
+  const bool evolving = xml_read_native_fog_bool(node.attribute("evolving"));
+  const auto shadows = node.attribute("cast_shadows");
+  const bool cast_shadows = !shadows || xml_read_native_fog_bool(shadows);
+  const char *seed_text = node.attribute("seed").value();
+  char *seed_end = nullptr;
+  const long long seed = std::strtoll(seed_text, &seed_end, 10);
+  if (density < 0.0f || size <= 0.0f || detail < 0.0f || detail > 1.0f || speed <= 0.0f ||
+      time < 0.0f || max(color.x, max(color.y, color.z)) > 1.0f ||
+      seed_end == seed_text || *seed_end != '\0' || seed < -2147483648LL || seed > 2147483647LL)
+  {
+    throw std::invalid_argument("Invalid native global Mist field or transmission parameters.");
+  }
+  const string tables = node.attribute("tables").value();
+  if (tables.size() != 2 * NATIVE_MIST_TABLE_SIZE) {
+    throw std::invalid_argument("Native global Mist requires six tables of 256 bytes.");
+  }
+
+  Scene::NativeGlobalVolume entry = {};
+  KernelNativeGlobalVolume &volume = entry.volume;
+  volume.min_depth = xml_native_global_depth(node.attribute("min_depth"), 0.0f);
+  volume.max_depth = xml_native_global_depth(node.attribute("max_depth"), FLT_MAX);
+  if (volume.min_depth > volume.max_depth) {
+    throw std::invalid_argument("Native global Mist maximum depth must be at least the minimum depth.");
+  }
+  volume.native_fog_flags = NATIVE_VOLUME_MIST | (evolving ? NATIVE_MIST_EVOLVING : 0) |
+                            (cast_shadows ? NATIVE_VOLUME_CAST_SHADOWS : 0);
+  volume.native_mist.seed = uint(seed);
+  volume.native_mist.time = time;
+  volume.native_mist.density = float(double(density) * double(density) * 0.01);
+  if (!std::isfinite(volume.native_mist.density)) {
+    throw std::invalid_argument("Native global Mist density is out of range.");
+  }
+
+  entry.mist.resize(NATIVE_MIST_DATA_SIZE);
+  entry.mist[0] = color.x;
+  entry.mist[1] = color.y;
+  entry.mist[2] = color.z;
+  /* Retain the authored field's float scale and normalized octave weights. */
+  const float inverse_size = 1.0f / size;
+  const float inverse_time = evolving && speed != 0.0f ? 1.0f / float(10.0 / speed) : 0.0f;
+  const float roughness = 1.0f - (1.0f - detail);
+  float scale = 1.0f;
+  float weight = 0.5f;
+  double total = 0.0;
+  for (uint octave = 0; octave < NATIVE_MIST_OCTAVE_COUNT; octave++) {
+    const uint offset = 3 + octave * NATIVE_MIST_OCTAVE_SIZE;
+    const float spatial_scale = inverse_size * float(1.0 / scale);
+    const float time_scale = inverse_time * (spatial_scale * size);
+    if (!std::isfinite(spatial_scale) || !std::isfinite(time * time_scale)) {
+      throw std::invalid_argument("Native global Mist octave coordinates are out of range.");
+    }
+    entry.mist[offset] = spatial_scale;
+    entry.mist[offset + 1] = time_scale;
+    entry.mist[offset + 2] = weight;
+    total += weight;
+    scale /= 1.97f;
+    weight *= roughness;
+  }
+  for (uint octave = 0; octave < NATIVE_MIST_OCTAVE_COUNT; octave++) {
+    entry.mist[5 + octave * NATIVE_MIST_OCTAVE_SIZE] /= total;
+  }
+  for (uint i = 0; i < NATIVE_MIST_TABLE_SIZE; i++) {
+    entry.mist[NATIVE_MIST_TABLE_OFFSET + i] = float(
+        (xml_native_mist_hex_digit(tables[2 * i]) << 4u) | xml_native_mist_hex_digit(tables[2 * i + 1]));
+  }
+  state.scene->native_global_volumes.push_back(std::move(entry));
+}
+
 static void xml_read_object(XMLReadState &state, const xml_node node)
 {
   Scene *scene = state.scene;
@@ -1471,6 +1583,9 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
     }
     else if (string_iequals(node.name(), "native_global_volume")) {
       xml_read_native_global_volume(state, node);
+    }
+    else if (string_iequals(node.name(), "native_global_mist")) {
+      xml_read_native_global_mist(state, node);
     }
     else if (string_iequals(node.name(), "native_fog_sampling")) {
       xml_read_native_fog_sampling(state, node);

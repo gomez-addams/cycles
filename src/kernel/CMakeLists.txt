@@ -194,6 +194,7 @@ set(SRC_KERNEL_INTEGRATOR_HEADERS
   integrator/intersect_subsurface.h
   integrator/intersect_volume_stack.h
   integrator/native_fog_sampling.h
+  integrator/native_mist.h
   integrator/guiding.h
   integrator/megakernel.h
   integrator/mnee.h

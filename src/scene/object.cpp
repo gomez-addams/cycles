@@ -922,7 +922,10 @@ static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene
     }
   }
   for (const Scene::NativeGlobalVolume &entry : scene->native_global_volumes) {
-    if (!entry.haze.empty()) {
+    if (!entry.mist.empty()) {
+      data_size += entry.mist.size();
+    }
+    else if (!entry.haze.empty()) {
       data_size += entry.haze.size();
     }
     else if (!is_zero(entry.fog_ambient) || !is_zero(entry.fog_direct) ||
@@ -999,7 +1002,12 @@ static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene
       const Scene::NativeGlobalVolume &entry = scene->native_global_volumes[i];
       volumes[i] = entry.volume;
       volumes[i].native_fog_reflection_offset = NATIVE_FOG_NO_REFLECTION;
-      if (!entry.haze.empty()) {
+      if (!entry.mist.empty()) {
+        volumes[i].native_mist.offset = offset;
+        std::copy(entry.mist.begin(), entry.mist.end(), data + offset);
+        offset += entry.mist.size();
+      }
+      else if (!entry.haze.empty()) {
         volumes[i].native_haze.offset = offset;
         volumes[i].native_haze.num_knots = (entry.haze.size() - NATIVE_HAZE_PLANE_SIZE) /
                                           NATIVE_HAZE_KNOT_SIZE;

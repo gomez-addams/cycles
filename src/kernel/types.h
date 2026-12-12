@@ -1495,6 +1495,8 @@ enum NativeFogFlag : uint {
   NATIVE_SHADOW_TWO_SIDED = (1u << 4),
   NATIVE_FOG_SAMPLED = (1u << 5),
   NATIVE_RAYDIOSITY_RECEIVER = (1u << 6),
+  NATIVE_VOLUME_MIST = (1u << 7),
+  NATIVE_MIST_EVOLVING = (1u << 8),
 };
 /* Native Fog reflection records store ambient RGB, direct RGB, then positional tint RGB. */
 enum NativeFogReflectionLayout : uint {
@@ -1548,6 +1550,14 @@ enum NativeHazeLayout : uint {
   NATIVE_HAZE_KNOT_SIZE = 5,
 };
 
+enum NativeMistLayout : uint {
+  NATIVE_MIST_OCTAVE_COUNT = 6,
+  NATIVE_MIST_OCTAVE_SIZE = 3,
+  NATIVE_MIST_TABLE_SIZE = 6 * 256,
+  NATIVE_MIST_TABLE_OFFSET = 3 + NATIVE_MIST_OCTAVE_COUNT * NATIVE_MIST_OCTAVE_SIZE,
+  NATIVE_MIST_DATA_SIZE = NATIVE_MIST_TABLE_OFFSET + NATIVE_MIST_TABLE_SIZE,
+};
+
 struct ccl_align(16) KernelNativeGlobalVolume {
   union {
     struct {
@@ -1558,6 +1568,12 @@ struct ccl_align(16) KernelNativeGlobalVolume {
       uint offset;
       uint num_knots;
     } native_haze;
+    struct {
+      uint offset;
+      uint seed;
+      float time;
+      float density;
+    } native_mist;
   };
   float min_depth;
   float max_depth;

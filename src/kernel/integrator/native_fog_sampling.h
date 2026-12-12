@@ -38,11 +38,13 @@ ccl_device_inline NativeFogSampleVolume native_fog_sample_volume(KernelGlobals k
   else {
     const ccl_global KernelNativeGlobalVolume &volume = kernel_data_fetch(
         native_global_volumes, index - local_count);
-    return {volume.native_fog_reflection_offset,
-            volume.native_fog.density,
-            volume.native_fog_flags,
-            min(span, volume.max_depth - previous_depth) -
-                max(0.0f, volume.min_depth - previous_depth)};
+    if (volume.native_fog_flags & NATIVE_FOG_SAMPLED) {
+      return {volume.native_fog_reflection_offset,
+              volume.native_fog.density,
+              volume.native_fog_flags,
+              min(span, volume.max_depth - previous_depth) -
+                  max(0.0f, volume.min_depth - previous_depth)};
+    }
   }
   return {NATIVE_FOG_NO_REFLECTION, 0.0f, 0, 0.0f};
 }

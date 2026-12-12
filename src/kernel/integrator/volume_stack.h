@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "kernel/integrator/native_mist.h"
+
 CCL_NAMESPACE_BEGIN
 
 #ifdef __VOLUME__
@@ -304,6 +306,40 @@ ccl_device_inline NativeFogTransmission native_object_volume_transmission(
       object.native_fog.density, object.native_fog.color, object.native_fog_flags, span);
 }
 
+ccl_device NativeFogTransmission native_mist_transmission(
+    KernelGlobals kg,
+    const ccl_global KernelNativeGlobalVolume &volume,
+    const ccl_private Ray *ray,
+    const float start,
+    const float previous_distance,
+    const float span)
+{
+  NativeFogTransmission result = {one_spectrum(), 1.0f};
+  /* The native shading and light-transmission entry points skip near-zero spans. */
+  if (span <= 1.0e-5f || volume.native_mist.density == 0.0f) {
+    return result;
+  }
+  const float covered = min(span, volume.max_depth - previous_distance) -
+                        max(0.0f, volume.min_depth - previous_distance);
+  if (covered <= 0.0f) {
+    return result;
+  }
+  const float3 color = native_fog_reflection_rgb(kg, volume.native_mist.offset);
+  const float half_span = 0.5f * covered;
+  for (int step = 1; step <= 2; step++) {
+    /* Depth clipping shortens the sampled span without translating its near point. */
+    const float3 point = ray->P + ray->D * (start + half_span * step);
+    const float scaled = (volume.native_mist.density * native_mist_field(kg, volume, point)) * half_span;
+    if (scaled > 0.0f) {
+      const float opacity = min(1.0f, scaled);
+      result.color *= rgb_to_spectrum(make_float3(
+          powf(color.x, opacity), powf(color.y, opacity), powf(color.z, opacity)));
+      result.scalar = max(0.0f, result.scalar - scaled);
+    }
+  }
+  return result;
+}
+
 template<const bool shadow = false>
 ccl_device_inline NativeFogTransmission native_global_volume_transmission(
     KernelGlobals kg,
@@ -323,7 +359,10 @@ ccl_device_inline NativeFogTransmission native_global_volume_transmission(
       continue;
     }
     NativeFogTransmission factor;
-    if (volume.native_fog_flags & NATIVE_VOLUME_HAZE) {
+    if (volume.native_fog_flags & NATIVE_VOLUME_MIST) {
+      factor = native_mist_transmission(kg, volume, ray, start, previous_distance, span);
+    }
+    else if (volume.native_fog_flags & NATIVE_VOLUME_HAZE) {
       factor = native_haze_transmission(
           kg, volume.native_haze.offset, volume.native_haze.num_knots, ray, start, span);
     }
