@@ -1233,8 +1233,8 @@ struct KernelCamera {
   float shuttertime;
   int num_motion_steps, have_perspective_motion;
 
-  int pad1;
-  int pad2;
+  float central_cylindrical_clip_v_min;
+  float central_cylindrical_clip_v_max;
   int pad3;
 
   /* panorama */

@@ -199,6 +199,8 @@ static void xml_read_camera(XMLReadState &state, const xml_node node)
   cam->set_default_value(*cam->get_native_pinhole_raster_size_socket());
   cam->set_default_value(*cam->get_native_pinhole_step_socket());
   cam->set_default_value(*cam->get_native_pinhole_forward_socket());
+  cam->set_default_value(*cam->get_central_cylindrical_clip_v_min_socket());
+  cam->set_default_value(*cam->get_central_cylindrical_clip_v_max_socket());
   xml_read_node(state, cam, node);
 
   cam->set_matrix(state.tfm);

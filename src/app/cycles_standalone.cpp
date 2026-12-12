@@ -894,6 +894,7 @@ static void options_parse(const int argc, const char **argv)
     printf("%s\n", CYCLES_VERSION_STRING);
     printf("Projection: fisheye_orthographic\n");
     printf("Projection: cubic_atlas\n");
+    printf("Projection: central_cylindrical_clip_v\n");
     printf("Shader: native_direct_specular\n");
     printf("Camera: native_pinhole_projection\n");
     printf("Output: depth_exr\n");

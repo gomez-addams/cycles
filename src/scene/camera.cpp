@@ -120,6 +120,8 @@ NODE_DEFINE(Camera)
   SOCKET_FLOAT(central_cylindrical_range_u_max, "Central Cylindrical Range U Max", M_PI_F);
   SOCKET_FLOAT(central_cylindrical_range_v_min, "Central Cylindrical Range V Min", -1.0f);
   SOCKET_FLOAT(central_cylindrical_range_v_max, "Central Cylindrical Range V Max", 1.0f);
+  SOCKET_FLOAT(central_cylindrical_clip_v_min, "Central Cylindrical Clip V Min", 0.0f);
+  SOCKET_FLOAT(central_cylindrical_clip_v_max, "Central Cylindrical Clip V Max", 0.0f);
 
   static NodeEnum stereo_eye_enum;
   stereo_eye_enum.insert("none", STEREO_NONE);
@@ -489,6 +491,8 @@ void Camera::update(Scene *scene)
                                                 -central_cylindrical_range_u_max,
                                                 central_cylindrical_range_v_min,
                                                 central_cylindrical_range_v_max);
+  kcam->central_cylindrical_clip_v_min = central_cylindrical_clip_v_min;
+  kcam->central_cylindrical_clip_v_max = central_cylindrical_clip_v_max;
 
   switch (stereo_eye) {
     case STEREO_LEFT:

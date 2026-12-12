@@ -381,13 +381,12 @@ ccl_device_inline Spectrum camera_sample_custom(KernelGlobals kg,
 
 /* Panorama Camera */
 
-ccl_device_inline float3 camera_panorama_direction(ccl_constant KernelCamera *cam,
-                                                   const float x,
-                                                   const float y)
+ccl_device_inline float3 camera_panorama_position(ccl_constant KernelCamera *cam,
+                                                  const float x,
+                                                  const float y)
 {
   const ProjectionTransform rastertocamera = cam->rastertocamera;
-  const float3 Pcamera = transform_perspective(&rastertocamera, make_float3(x, y, 0.0f));
-  return panorama_to_direction(cam, Pcamera.x, Pcamera.y);
+  return transform_perspective(&rastertocamera, make_float3(x, y, 0.0f));
 }
 
 ccl_device_inline Spectrum camera_sample_panorama(ccl_constant KernelCamera *cam,
@@ -396,9 +395,36 @@ ccl_device_inline Spectrum camera_sample_panorama(ccl_constant KernelCamera *cam
                                                   const float2 rand_lens,
                                                   ccl_private Ray *ray)
 {
+  float3 Pcamera = camera_panorama_position(cam, raster.x, raster.y);
+  float2 wrap = zero_float2();
+  if (cam->panorama_type == PANORAMA_CENTRAL_CYLINDRICAL &&
+      cam->central_cylindrical_clip_v_min < cam->central_cylindrical_clip_v_max)
+  {
+    /* Wrap primary samples once before applying the vertical clip. The raster has a
+     * top-down half-open Y interval, represented here by bottom-up panorama V. */
+    if (Pcamera.x < 0.0f) {
+      wrap.x = 1.0f;
+    }
+    else if (Pcamera.x >= 1.0f) {
+      wrap.x = -1.0f;
+    }
+    if (Pcamera.y > 1.0f) {
+      wrap.y = -1.0f;
+    }
+    else if (Pcamera.y <= 0.0f) {
+      wrap.y = 1.0f;
+    }
+    Pcamera.x += wrap.x;
+    Pcamera.y += wrap.y;
+    if (Pcamera.y < cam->central_cylindrical_clip_v_min ||
+        Pcamera.y > cam->central_cylindrical_clip_v_max)
+    {
+      return zero_spectrum();
+    }
+  }
   /* Create ray from raster position. */
   float3 P = zero_float3();
-  float3 D = camera_panorama_direction(cam, raster.x, raster.y);
+  float3 D = panorama_to_direction(cam, Pcamera.x, Pcamera.y);
 
 #ifdef __RAY_DIFFERENTIALS__
   /* Ray differentials, computed from scratch using the raster coordinates
@@ -406,8 +432,11 @@ ccl_device_inline Spectrum camera_sample_panorama(ccl_constant KernelCamera *cam
    * ray origin and direction for the center and two neighboring pixels
    * and simply take their differences. */
   float3 Dcenter = D;
-  float3 Dx = camera_panorama_direction(cam, raster.x + 1.0f, raster.y);
-  float3 Dy = camera_panorama_direction(cam, raster.x, raster.y + 1.0f);
+  const float3 Px = camera_panorama_position(cam, raster.x + 1.0f, raster.y);
+  const float3 Py = camera_panorama_position(cam, raster.x, raster.y + 1.0f);
+  /* Keep neighboring rays on the primary sample's side of the seam. */
+  float3 Dx = panorama_to_direction(cam, Px.x + wrap.x, Px.y + wrap.y);
+  float3 Dy = panorama_to_direction(cam, Py.x + wrap.x, Py.y + wrap.y);
 #endif
 
   /* Here, zero indicates failed sampling, e.g. when the raster position is outside
