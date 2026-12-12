@@ -10,6 +10,7 @@
 #include "kernel/film/light_passes.h"
 
 #include "kernel/integrator/guiding.h"
+#include "kernel/integrator/native_fog_sampling.h"
 #include "kernel/integrator/intersect_closest.h"
 #include "kernel/integrator/path_state.h"
 #include "kernel/integrator/shadow_linking.h"
@@ -2517,7 +2518,7 @@ ccl_device_forceinline void integrate_volume_direct_light(
 
   /* Create shadow ray. */
   Ray ray ccl_optional_struct_init;
-  light_sample_to_volume_shadow_ray(sd, &ls, P, &ray);
+  light_sample_to_volume_shadow_ray(kg, sd, &ls, P, &ray);
 
   /* Branch off shadow kernel. */
   IntegratorShadowState shadow_state = integrator_shadow_path_init(
@@ -2528,7 +2529,7 @@ ccl_device_forceinline void integrate_volume_direct_light(
       false);
 
   /* Write shadow ray and associated state to global memory. */
-  integrator_state_write_shadow_ray(shadow_state, &ray);
+  integrator_state_write_shadow_ray(kg, shadow_state, &ray);
   integrator_state_write_shadow_ray_self(shadow_state, &ray);
 
   /* Copy state from main path to shadow path. */
@@ -2945,6 +2946,107 @@ volume_integrate_ray_marching(KernelGlobals kg,
 #endif
 
 #ifdef __VOLUME__
+ccl_device_inline VolumeIntegrateEvent integrate_native_fog(
+    KernelGlobals kg,
+    IntegratorState state,
+    const ccl_private Ray *ray,
+    ccl_global float *ccl_restrict render_buffer,
+    const bool hit)
+{
+  const uint32_t flag = INTEGRATOR_STATE(state, path, flag);
+  if ((flag & PATH_RAY_TERMINATE_IN_NEXT_VOLUME) ||
+      float(INTEGRATOR_STATE(state, path, continuation_probability)) == 0.0f)
+  {
+    return VOLUME_PATH_MISSED;
+  }
+
+  /* Transparent boundaries advance tmin for intersection only. */
+  const float previous_hit = INTEGRATOR_STATE(state, path, native_fog_span_start);
+  const float start = (previous_hit >= 0.0f && ray->tmin == intersection_t_offset(previous_hit)) ?
+                          previous_hit :
+                          ray->tmin;
+  /* Apply optical transmission even when native Fog does not contribute indirect RGB. */
+  const bool reflect_fog = (!kernel_data.native_fog_disable_indirect ||
+                            !(flag & PATH_RAY_DIFFUSE_ANCESTOR)) &&
+                           !path_state_native_raydiosity_probe_primary(kg, flag);
+  float3 reflection = zero_float3();
+  ccl_private float3 *reflection_output = reflect_fog ? &reflection : nullptr;
+  NativeFogTransmission transmission = native_fog_transmission<false>(
+      kg, state, ray, start, reflection_output);
+  const bool global_volumes = kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME;
+  const float previous_distance = global_volumes ?
+                                      INTEGRATOR_STATE(state, path, native_global_volume_distance) :
+                                      0.0f;
+  if (reflect_fog && (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SAMPLED)) {
+    native_fog_start_samples(kg, state, ray, start, previous_distance);
+  }
+  float global_scalar = 1.0f;
+  if (global_volumes) {
+    const float span = max(0.0f, ray->tmax - start);
+    const NativeFogTransmission global = native_global_volume_transmission(
+        kg, ray, start, span, previous_distance, reflection_output);
+    transmission.color *= global.color;
+    transmission.scalar *= global.scalar;
+    global_scalar = global.scalar;
+    if (hit) {
+      INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = previous_distance + span;
+    }
+  }
+  if (!is_zero(reflection)) {
+    /* Native Fog reflection adds RGB independently of film alpha. */
+    film_write_combined_pass(kg,
+                             INTEGRATOR_STATE(state, path, visibility),
+                             flag,
+                             INTEGRATOR_STATE(state, path, sample),
+                             INTEGRATOR_STATE(state, path, throughput) * rgb_to_spectrum(reflection),
+                             film_pass_pixel_render_buffer(kg, state, render_buffer));
+  }
+  if (global_volumes && !hit) {
+    /* A root miss is transparent. A miss reached through a surface returns its scalar. */
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_FILM) &&
+        (flag & PATH_RAY_TRANSPARENT_BACKGROUND) &&
+        (INTEGRATOR_STATE(state, path, transparent_bounce) > 0 ||
+         INTEGRATOR_STATE(state, path, volume_bounds_bounce) > 0))
+    {
+      INTEGRATOR_STATE_WRITE(state, path, native_fog_scalar_transmission) *= global_scalar;
+    }
+    INTEGRATOR_STATE_WRITE(state, path, throughput) *= transmission.color;
+    return VOLUME_PATH_ATTENUATED;
+  }
+  const bool writes_transparency = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_FILM) &&
+                                   (flag & PATH_RAY_TRANSPARENT_BACKGROUND);
+  if (writes_transparency) {
+    INTEGRATOR_STATE_WRITE(state, path, native_fog_scalar_transmission) *= transmission.scalar;
+  }
+
+  /* The reference lighting routine tests the span's transfer before shading its far hit.
+   * A span that obscures the hit returns only the reflected RGB and its scalar. */
+  const float3 color = spectrum_to_rgb(transmission.color);
+  const float threshold = 0.003f;
+  if (!(fabsf(color.x) > threshold * 0.50f || fabsf(color.y) > threshold * 0.325f ||
+        fabsf(color.z) > threshold))
+  {
+    if (writes_transparency) {
+      float transparent = INTEGRATOR_STATE(state, path, native_fog_scalar_transmission);
+      if (!kernel_data.use_raw_camera_sample_field) {
+        transparent = min(transparent, 1.0f - 1.0f / 256.0f);
+      }
+      film_write_combined_transparent_pass(
+          kg,
+          INTEGRATOR_STATE(state, path, visibility),
+          flag,
+          INTEGRATOR_STATE(state, path, sample),
+          zero_spectrum(),
+          transparent * INTEGRATOR_STATE(state, path, native_film_transmission_weight),
+          film_pass_pixel_render_buffer(kg, state, render_buffer));
+    }
+    return VOLUME_PATH_MISSED;
+  }
+
+  INTEGRATOR_STATE_WRITE(state, path, throughput) *= transmission.color;
+  return VOLUME_PATH_ATTENUATED;
+}
+
 ccl_device_inline void integrator_shade_volume_setup(KernelGlobals kg,
                                                      IntegratorState state,
                                                      ccl_private Ray *ccl_restrict ray,
@@ -2957,15 +3059,26 @@ ccl_device_inline void integrator_shade_volume_setup(KernelGlobals kg,
   integrator_state_read_isect(state, isect);
 
   /* Set ray length to current segment. */
-  ray->tmax = (isect->prim != PRIM_NONE) ? isect->t : FLT_MAX;
+  const bool detached_limit = kernel_data.native_raydiosity_probe_seed == -1 &&
+                              ray->tmax < FLT_MAX;
+  if (isect->prim != PRIM_NONE) {
+    ray->tmax = isect->t;
+  }
+  else if (!detached_limit) {
+    ray->tmax = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) ?
+                    min(ray->tmax, 1.0e6f) :
+                    FLT_MAX;
+  }
 
-  /* Clean volume stack for background rays. */
-  if (isect->prim == PRIM_NONE) {
+  /* A finite detached ray can end inside the current local volume. */
+  if (isect->prim == PRIM_NONE && !detached_limit) {
     volume_stack_clean(kg, state);
   }
 
-  /* Assign flag to transmitted volume rays for scattering probability guiding. */
-  if (INTEGRATOR_STATE(state, path, bounce) == 0) {
+  /* The native global transfer does not allocate scattering probability guiding passes. */
+  if (!(kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) &&
+      INTEGRATOR_STATE(state, path, bounce) == 0)
+  {
     INTEGRATOR_STATE_WRITE(state, path, flag) |= PATH_RAY_VOLUME_PRIMARY_TRANSMIT;
   }
 }
@@ -3012,7 +3125,10 @@ ccl_device void integrator_shade_volume(KernelGlobals kg,
   Intersection isect ccl_optional_struct_init;
   integrator_shade_volume_setup(kg, state, &ray, &isect);
 
-  const VolumeIntegrateEvent event = volume_integrate(kg, state, &ray, render_buffer);
+  const VolumeIntegrateEvent event = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) ?
+                                         integrate_native_fog(
+                                             kg, state, &ray, render_buffer, isect.prim != PRIM_NONE) :
+                                         volume_integrate(kg, state, &ray, render_buffer);
   if (event == VOLUME_PATH_CACHE_MISS) {
     integrator_path_cache_miss(state, DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME);
     return;
@@ -3032,7 +3148,11 @@ ccl_device void integrator_shade_volume_ray_marching(KernelGlobals kg,
   Intersection isect ccl_optional_struct_init;
   integrator_shade_volume_setup(kg, state, &ray, &isect);
 
-  const VolumeIntegrateEvent event = volume_integrate_ray_marching(kg, state, &ray, render_buffer);
+  const VolumeIntegrateEvent event = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) ?
+                                         integrate_native_fog(
+                                             kg, state, &ray, render_buffer, isect.prim != PRIM_NONE) :
+                                         volume_integrate_ray_marching(
+                                             kg, state, &ray, render_buffer);
   if (event == VOLUME_PATH_CACHE_MISS) {
     integrator_path_cache_miss(state, DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME_RAY_MARCHING);
     return;

@@ -2,11 +2,19 @@
  *
  * SPDX-License-Identifier: Apache-2.0 */
 
+#include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
 
 #include "device/device.h"
 #include "scene/camera.h"
 #include "scene/integrator.h"
+#include "scene/object.h"
 #include "scene/scene.h"
 #include "session/buffers.h"
 #include "session/session.h"
@@ -50,6 +58,16 @@ struct Options {
   string output_filepath;
   string depth_filepath;
   string field_input_filepath;
+  string native_parent_filepath;
+  bool raw_camera_sample_field = false;
+  string camera_mask_filepath;
+  string camera_raster_offsets_filepath;
+  string camera_native_fog_cones_filepath;
+  string native_raydiosity_children_filepath;
+  bool samples_specified = false;
+  int native_raydiosity_probe_seed = 0;
+  string native_raydiosity_reduction_filepath;
+  OIIOOutputDriver::RaydiosityReduction native_raydiosity_reduction;
   OIIOOutputDriver *output_driver = nullptr;
   string output_pass;
 } options;
@@ -101,9 +119,286 @@ static BufferParams &session_buffer_params()
   return buffer_params;
 }
 
-static void scene_init()
+static void load_camera_mask()
+{
+  const int width = options.width;
+  const int height = options.height;
+  if (width <= 0 || height <= 0 || width > std::numeric_limits<int>::max() / height) {
+    throw std::invalid_argument("Invalid camera mask dimensions");
+  }
+  const int count = width * height;
+  std::ifstream input(options.camera_mask_filepath, std::ios::binary | std::ios::ate);
+  if (!input || input.tellg() != std::streamoff(count)) {
+    throw std::invalid_argument("Camera mask must contain one byte per render pixel");
+  }
+  input.seekg(0);
+
+  /* The file starts at the top, while kernel raster coordinates start at the bottom. */
+  uint8_t *mask = options.scene->dscene.camera_pixel_mask.alloc(count);
+  for (int y = height - 1; y >= 0; --y) {
+    if (!input.read(reinterpret_cast<char *>(mask + y * width), width)) {
+      throw std::invalid_argument("Could not read camera mask");
+    }
+  }
+  if (std::any_of(mask, mask + count, [](const uint8_t value) { return value > 1; })) {
+    throw std::invalid_argument("Camera mask values must be 0 or 1");
+  }
+}
+
+static void load_camera_raster_pairs(const string &filepath,
+                                    const char *label,
+                                    const char *dimension_error,
+                                    const bool nonnegative,
+                                    device_vector<float2> &pairs)
+{
+  const int width = options.width;
+  const int height = options.height;
+  if (width <= 0 || height <= 0 || width > std::numeric_limits<int>::max() / height) {
+    throw std::invalid_argument(dimension_error);
+  }
+
+  constexpr int bytes_per_pair = 8;
+  const int count = width * height;
+  std::ifstream input(filepath, std::ios::binary | std::ios::ate);
+  if (!input || input.tellg() != std::streamoff(count) * bytes_per_pair) {
+    throw std::invalid_argument(string(label) + " must contain two float32 values per render pixel");
+  }
+  input.seekg(0);
+
+  const auto read_float = [](const uint8_t *bytes) {
+    return __uint_as_float(uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) |
+                           (uint32_t(bytes[2]) << 16) | (uint32_t(bytes[3]) << 24));
+  };
+  vector<uint8_t> row(size_t(width) * bytes_per_pair);
+  float2 *values = pairs.alloc(count);
+  /* Reverse the file's top-down rows. */
+  for (int y = height - 1; y >= 0; --y) {
+    if (!input.read(reinterpret_cast<char *>(row.data()), row.size())) {
+      throw std::invalid_argument(string("Could not read ") + string_to_lower(label));
+    }
+    for (int x = 0; x < width; ++x) {
+      const uint8_t *bytes = row.data() + size_t(x) * bytes_per_pair;
+      const float2 pair = make_float2(read_float(bytes), read_float(bytes + 4));
+      if (!std::isfinite(pair.x) || !std::isfinite(pair.y) ||
+          (nonnegative && (pair.x < 0.0f || pair.y < 0.0f)))
+      {
+        throw std::invalid_argument(
+            string(label) + (nonnegative ? " must be finite and nonnegative" : " must be finite"));
+      }
+      values[y * width + x] = pair;
+    }
+  }
+}
+
+static bool has_sampled_native_fog(const Scene &scene)
+{
+  const bool sampled_local = std::any_of(
+      scene.objects.begin(), scene.objects.end(), [](const Object *object) {
+        return object->get_native_fog_density() >= 0.0f && object->get_native_fog_sampled();
+      });
+  const bool sampled_global = std::any_of(scene.native_global_volumes.begin(),
+                                          scene.native_global_volumes.end(),
+                                          [](const Scene::NativeGlobalVolume &volume) {
+                                            return volume.volume.native_fog_flags & NATIVE_FOG_SAMPLED;
+                                          });
+  return sampled_local || sampled_global;
+}
+
+static void load_camera_native_fog_cones()
+{
+  if (!has_sampled_native_fog(*options.scene)) {
+    throw std::invalid_argument("Camera native Fog cones require sampled native Fog");
+  }
+  load_camera_raster_pairs(options.camera_native_fog_cones_filepath,
+                           "Camera native Fog cones",
+                           "Invalid camera native Fog cone dimensions",
+                           true,
+                           options.scene->dscene.camera_native_fog_cones);
+}
+
+static void load_native_raydiosity_children(const bool field_input_straight)
+{
+  Scene &scene = *options.scene;
+  if (!field_input_straight || !has_sampled_native_fog(scene)) {
+    throw std::invalid_argument(
+        "Native Raydiosity children require a straight field with sampled native Fog.");
+  }
+  if (scene.integrator->get_native_fog_disable_indirect()) {
+    throw std::invalid_argument("Native Raydiosity children require native Fog indirect lighting.");
+  }
+
+  const int width = options.width;
+  const int height = options.height;
+  constexpr int vectors_per_child = 4;
+  constexpr int bytes_per_child = 64;
+  if (width <= 0 || height <= 0 ||
+      width > (std::numeric_limits<int>::max() / vectors_per_child) / height)
+  {
+    throw std::invalid_argument("Invalid native Raydiosity child dimensions.");
+  }
+  const int count = width * height;
+  std::ifstream input(options.native_raydiosity_children_filepath, std::ios::binary | std::ios::ate);
+  if (!input || input.tellg() != std::streamoff(count) * bytes_per_child) {
+    throw std::invalid_argument("Native Raydiosity child input must contain 64 bytes per render pixel.");
+  }
+  input.seekg(0);
+
+  const auto read_word = [](const uint8_t *bytes) {
+    return uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) | (uint32_t(bytes[2]) << 16) |
+           (uint32_t(bytes[3]) << 24);
+  };
+  const auto read_vector = [&](const uint8_t *bytes) {
+    return make_float4(__uint_as_float(read_word(bytes)),
+                       __uint_as_float(read_word(bytes + 4)),
+                       __uint_as_float(read_word(bytes + 8)),
+                       __uint_as_float(read_word(bytes + 12)));
+  };
+  const auto finite_vector = [](const float4 value) {
+    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z) &&
+           std::isfinite(value.w);
+  };
+  const auto normalize_normal = [](float4 &value) {
+    const float length_squared = value.x * value.x + value.y * value.y + value.z * value.z;
+    if (!std::isfinite(length_squared) || length_squared < std::numeric_limits<float>::min()) {
+      return false;
+    }
+    const float inverse_length = 1.0f / std::sqrt(length_squared);
+    value.x *= inverse_length;
+    value.y *= inverse_length;
+    value.z *= inverse_length;
+    return true;
+  };
+
+  vector<uint8_t> row(size_t(width) * bytes_per_child);
+  float4 *children = scene.dscene.native_raydiosity_children.alloc(vectors_per_child * count);
+  for (int y = height - 1; y >= 0; --y) {
+    if (!input.read(reinterpret_cast<char *>(row.data()), row.size())) {
+      throw std::invalid_argument("Could not read native Raydiosity child input.");
+    }
+    for (int x = 0; x < width; ++x) {
+      const uint8_t *bytes = row.data() + size_t(x) * bytes_per_child;
+      const float4 position = read_vector(bytes);
+      float4 normal = read_vector(bytes + 16);
+      float4 geometric = read_vector(bytes + 32);
+      const float4 controls = read_vector(bytes + 48);
+      if (!finite_vector(position) || position.w < 0.0f || position.w > 1.0f ||
+          !finite_vector(normal) || !normalize_normal(normal) || normal.w < 0.0f ||
+          !std::isfinite(position.x + normal.x * normal.w) ||
+          !std::isfinite(position.y + normal.y * normal.w) ||
+          !std::isfinite(position.z + normal.z * normal.w) ||
+          !finite_vector(geometric) || !normalize_normal(geometric) ||
+          !(geometric.w - normal.w > normal.w) ||
+          !std::isfinite(controls.x) || controls.x < 0.0f || !std::isfinite(controls.y) ||
+          controls.y < 0.0f || read_word(bytes + 56) > 0x3fffffffu)
+      {
+        throw std::invalid_argument("Invalid native Raydiosity child input record.");
+      }
+      float4 *child = children + vectors_per_child * (y * width + x);
+      child[0] = position;
+      child[1] = normal;
+      child[2] = geometric;
+      child[3] = controls;
+    }
+  }
+
+  scene.integrator->set_use_adaptive_sampling(false);
+  scene.integrator->set_use_denoise(false);
+}
+
+static void load_native_raydiosity_reduction()
+{
+  for (const string *source : {&options.native_raydiosity_reduction_filepath,
+                               &options.camera_mask_filepath,
+                               &options.camera_raster_offsets_filepath,
+                               &options.camera_native_fog_cones_filepath,
+                               &options.filepath})
+  {
+    if (source->empty()) {
+      continue;
+    }
+    const auto input_path = std::filesystem::u8path(*source);
+    for (const string *output :
+         {&options.field_input_filepath, &options.output_filepath, &options.depth_filepath})
+    {
+      std::error_code error;
+      if (!output->empty() &&
+          std::filesystem::equivalent(input_path, std::filesystem::u8path(*output), error))
+      {
+        throw std::invalid_argument("Native Raydiosity inputs must be distinct from render outputs.");
+      }
+    }
+  }
+  std::ifstream input(options.native_raydiosity_reduction_filepath);
+  auto &settings = options.native_raydiosity_reduction;
+  int budget = 0;
+  float threshold = 0.0f;
+  float attenuation[3] = {};
+  if (!(input >> budget >> threshold >> attenuation[0] >> attenuation[1] >> attenuation[2]) ||
+      budget <= 0 || budget > options.width * options.height || !std::isfinite(threshold) ||
+      std::any_of(std::begin(attenuation), std::end(attenuation), [](float value) {
+        return !std::isfinite(value) || value < 0.0f;
+      }))
+  {
+    throw std::invalid_argument(
+        "Native Raydiosity reduction requires a positive raster budget, a finite threshold, "
+        "and three finite nonnegative attenuation values.");
+  }
+  auto &accumulator = settings.accumulator.emplace(
+      budget, threshold, make_float3(attenuation[0], attenuation[1], attenuation[2]));
+  input >> std::ws;
+  if (input.eof()) {
+    if (!options.camera_mask_filepath.empty()) {
+      throw std::invalid_argument("Native Raydiosity reduction requires an unmasked material-hit probe.");
+    }
+    settings.count = budget;
+    return;
+  }
+
+  if (!(input >> settings.first >> settings.count) || settings.first < 0 ||
+      settings.first >= budget || settings.count <= 0 ||
+      settings.count > budget - settings.first || options.camera_mask_filepath.empty())
+  {
+    throw std::invalid_argument("Native Raydiosity batch requires a mask and a valid prefix and batch size.");
+  }
+  settings.batched = true;
+  for (int i = 0; i < settings.first; ++i) {
+    float3 rgb;
+    if (!(input >> rgb.x >> rgb.y >> rgb.z) || !std::isfinite(rgb.x) || !std::isfinite(rgb.y) ||
+        !std::isfinite(rgb.z))
+    {
+      throw std::invalid_argument("Native Raydiosity batch requires finite RGB for every prefix slot.");
+    }
+    if (accumulator.done()) {
+      throw std::invalid_argument("Native Raydiosity prefix continues after its adaptive stop.");
+    }
+    accumulator.append(rgb);
+  }
+  if (settings.count > accumulator.remaining()) {
+    throw std::invalid_argument("Native Raydiosity batch exceeds the remaining adaptive budget.");
+  }
+  string extra;
+  if (input >> extra) {
+    throw std::invalid_argument("Unexpected data after the native Raydiosity prefix.");
+  }
+
+  const uint8_t *mask = options.scene->dscene.camera_pixel_mask.data();
+  const int width = options.width;
+  const int height = options.height;
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      const int ordinal = (height - 1 - y) * width + x;
+      const bool expected = ordinal >= settings.first && ordinal < settings.first + settings.count;
+      if (bool(mask[y * width + x]) != expected) {
+        throw std::invalid_argument("Native Raydiosity mask must select exactly the next batch.");
+      }
+    }
+  }
+}
+
+static bool scene_init()
 {
   options.scene = options.session->scene.get();
+  bool field_input_straight = false;
 
   /* Read XML or USD */
 #ifdef WITH_USD
@@ -113,8 +408,22 @@ static void scene_init()
   else
 #endif
   {
-    xml_read_file(options.scene, options.filepath.c_str());
+    field_input_straight = xml_read_file(
+        options.scene, options.filepath.c_str(), !options.field_input_filepath.empty());
   }
+  if (!options.native_parent_filepath.empty()) {
+    if (options.scene->camera->get_aperturesize() != 0.0f ||
+        options.scene->need_motion() != Scene::MOTION_NONE)
+    {
+      throw std::invalid_argument("Native Raydiosity parent records require a fixed camera.");
+    }
+    options.scene->integrator->set_use_adaptive_sampling(false);
+    options.scene->integrator->set_use_denoise(false);
+  }
+  if (options.raw_camera_sample_field && !field_input_straight) {
+    throw std::invalid_argument("--raw-camera-sample-field requires native Fog straight film.");
+  }
+  options.scene->dscene.data.use_raw_camera_sample_field = options.raw_camera_sample_field;
 
   /* Camera width/height override? */
   if (!(options.width == 0 || options.height == 0)) {
@@ -126,8 +435,39 @@ static void scene_init()
     options.height = options.scene->camera->get_full_height();
   }
 
+  if (!options.camera_mask_filepath.empty()) {
+    load_camera_mask();
+    options.scene->integrator->set_use_adaptive_sampling(false);
+    options.scene->integrator->set_use_denoise(false);
+  }
+  if (!options.camera_raster_offsets_filepath.empty()) {
+    load_camera_raster_pairs(options.camera_raster_offsets_filepath,
+                             "Camera raster offsets",
+                             "Invalid camera raster offset dimensions",
+                             false,
+                             options.scene->dscene.camera_raster_offsets);
+  }
+  if (!options.camera_native_fog_cones_filepath.empty()) {
+    load_camera_native_fog_cones();
+  }
+  if (!options.native_raydiosity_children_filepath.empty()) {
+    load_native_raydiosity_children(field_input_straight);
+  }
+  if (!options.native_raydiosity_reduction_filepath.empty()) {
+    load_native_raydiosity_reduction();
+  }
+  if (options.native_raydiosity_probe_seed != 0) {
+    if (options.scene->integrator->get_native_fog_disable_indirect()) {
+      throw std::invalid_argument("Native Raydiosity probe requires native Fog indirect lighting.");
+    }
+    options.scene->integrator->set_use_adaptive_sampling(false);
+    options.scene->integrator->set_use_denoise(false);
+    options.scene->dscene.data.native_raydiosity_probe_seed = options.native_raydiosity_probe_seed;
+  }
+
   /* Calculate Viewplane */
   options.scene->camera->compute_auto_viewplane();
+  return field_input_straight;
 }
 
 static void session_init()
@@ -142,17 +482,6 @@ static void session_init()
   }
 #endif
 
-  if (!options.output_filepath.empty()) {
-    auto output_driver = make_unique<OIIOOutputDriver>(
-        options.output_filepath,
-        options.output_pass,
-        options.depth_filepath,
-        options.field_input_filepath,
-        session_print);
-    options.output_driver = output_driver.get();
-    options.session->set_output_driver(std::move(output_driver));
-  }
-
   if (options.session_params.background && !options.quiet) {
     options.session->progress.set_update_callback([] { session_print_status(); });
   }
@@ -163,7 +492,22 @@ static void session_init()
 #endif
 
   /* load scene */
-  scene_init();
+  const bool field_input_straight = scene_init();
+
+  if (!options.output_filepath.empty()) {
+    auto output_driver = make_unique<OIIOOutputDriver>(options.output_filepath,
+                                                      options.output_pass,
+                                                      options.depth_filepath,
+                                                      options.field_input_filepath,
+                                                      options.native_parent_filepath,
+                                                      options.scene,
+                                                      field_input_straight,
+                                                      options.raw_camera_sample_field,
+                                                      options.native_raydiosity_reduction,
+                                                      session_print);
+    options.output_driver = output_driver.get();
+    options.session->set_output_driver(std::move(output_driver));
+  }
 
   /* add pass for output. */
   Pass *pass = options.scene->create_node<Pass>();
@@ -178,6 +522,18 @@ static void session_init()
     Pass *field_depth = options.scene->create_node<Pass>();
     field_depth->set_name(ustring("primary_hit_depth"));
     field_depth->set_type(PASS_PRIMARY_HIT_DEPTH);
+  }
+  if (!options.native_parent_filepath.empty()) {
+    constexpr PassType types[] = {PASS_NATIVE_PARENT_POSITION,
+                                  PASS_NATIVE_PARENT_NORMAL,
+                                  PASS_NATIVE_PARENT_GEOMETRY,
+                                  PASS_NATIVE_PARENT_THROUGHPUT};
+    static_assert(std::size(types) == std::size(native_parent_pass_names));
+    for (size_t index = 0; index < std::size(types); ++index) {
+      Pass *record = options.scene->create_node<Pass>();
+      record->set_name(ustring(native_parent_pass_names[index]));
+      record->set_type(types[index]);
+    }
   }
 
   options.session->reset(options.session_params, session_buffer_params());
@@ -426,6 +782,7 @@ static void options_parse(const int argc, const char **argv)
   bool help = false;
   bool profile = false;
   bool version = false;
+  bool native_metal_robust_bvh = false;
   string log_level;
 
   ap.usage("cycles [options] file.xml");
@@ -433,6 +790,8 @@ static void options_parse(const int argc, const char **argv)
   ap.arg("--device %s:DEVICE").help("Devices to use: " + device_names).action([&](auto argv) {
     parse_string(argv, &devicename);
   });
+  ap.arg("--native-metal-robust-bvh", &native_metal_robust_bvh)
+      .help("Use conservative software BVH bounds for native scene parity on Metal");
 #ifdef WITH_OSL
   ap.arg("--shadingsys %s:SHADINGSYSTEM")
       .help("Shading system to use: svm, osl")
@@ -443,6 +802,7 @@ static void options_parse(const int argc, const char **argv)
   ap.arg("--quiet", &options.quiet).help("In background mode, don't print progress messages");
   ap.arg("--samples %d:SAMPLES").help("Number of samples to render").action([&](auto argv) {
     parse_int(argv, &options.session_params.samples);
+    options.samples_specified = true;
   });
   ap.arg("--output %s:OUTPUT").help("File path to write output image").action([&](auto argv) {
     parse_string(argv, &options.output_filepath);
@@ -453,6 +813,39 @@ static void options_parse(const int argc, const char **argv)
   ap.arg("--field-input %s:FILE")
       .help("Also write linear RGBA and nearest camera-ray depth")
       .action([&](auto argv) { parse_string(argv, &options.field_input_filepath); });
+  ap.arg("--native-raydiosity-parent-records %s:FILE")
+      .help("Write unfiltered Raydiosity parent records from a fixed single-sample frame")
+      .action([&](auto argv) { parse_string(argv, &options.native_parent_filepath); });
+  ap.arg("--raw-camera-sample-field", &options.raw_camera_sample_field)
+      .help("Write native Fog straight samples before the minimum-opacity floor");
+  ap.arg("--camera-mask %s:FILE")
+      .help("Trace selected pixels from a top-down mask with one 0 or 1 byte per pixel")
+      .action([&](auto argv) { parse_string(argv, &options.camera_mask_filepath); });
+  ap.arg("--camera-raster-offsets %s:FILE")
+      .help("Override pixel jitter with top-down little-endian float32 X,Y raster offsets")
+      .action([&](auto argv) { parse_string(argv, &options.camera_raster_offsets_filepath); });
+  ap.arg("--camera-native-fog-cones %s:FILE")
+      .help("Override sampled native Fog cones using top-down float32 tangent,base pairs (little-endian)")
+      .action([&](auto argv) { parse_string(argv, &options.camera_native_fog_cones_filepath); });
+  ap.arg("--native-raydiosity-probe-seed %s:SEED")
+      .help("Trace one native Raydiosity probe ray per opaque camera hit")
+      .action([&](auto argv) {
+        const string seed_text = argv[1];
+        const char *end = seed_text.data() + seed_text.size();
+        int seed = 0;
+        const auto result = std::from_chars(seed_text.data(), end, seed);
+        if (result.ec != std::errc() || result.ptr != end || seed < 0 || seed > 0x3fffffff) {
+          throw std::invalid_argument(
+              "Native Raydiosity probe seed must be an integer from 0 to 1073741823.");
+        }
+        options.native_raydiosity_probe_seed = seed + 1;
+      });
+  ap.arg("--native-raydiosity-probe-reduction %s:FILE")
+      .help("Reduce an accepted-ray probe prefix using a file with budget, threshold and RGB attenuation")
+      .action([&](auto argv) { parse_string(argv, &options.native_raydiosity_reduction_filepath); });
+  ap.arg("--native-raydiosity-child-input %s:FILE")
+      .help("Trace detached Raydiosity child rays from top-down little-endian records")
+      .action([&](auto argv) { parse_string(argv, &options.native_raydiosity_children_filepath); });
   ap.arg("--threads %d:THREADS").help("CPU Rendering Threads").action([&](auto argv) {
     parse_int(argv, &options.session_params.threads);
   });
@@ -501,12 +894,50 @@ static void options_parse(const int argc, const char **argv)
     printf("%s\n", CYCLES_VERSION_STRING);
     printf("Projection: fisheye_orthographic\n");
     printf("Projection: cubic_atlas\n");
+    printf("Camera: native_pinhole_projection\n");
     printf("Output: depth_exr\n");
     printf("Output: cycles_field_input_v2\n");
+    printf("Input: camera_mask\n");
+    printf("Input: camera_raster_offsets\n");
+    if (std::find(types.begin(), types.end(), DEVICE_METAL) != types.end()) {
+      printf("Device: native_metal_robust_bvh\n");
+    }
     printf("XML: light_visibility\n");
+    printf("XML: native_bump_tangents\n");
     if (ssname == "svm") {
       printf("Shader node: scanline_uv\n");
       printf("Light Path: receiver_light_set\n");
+      printf("XML: glossy_path_light_set\n");
+      printf("XML: native_fog\n");
+      printf("XML: native_fog_extended_density\n");
+      printf("XML: native_fog_ambient\n");
+      printf("XML: native_fog_direct\n");
+      printf("XML: native_fog_positional\n");
+      printf("XML: native_fog_sampled\n");
+      printf("XML: native_fog_directional_shadow\n");
+      printf("XML: native_fog_directional_buffer\n");
+      printf("Input: camera_native_fog_cones\n");
+      printf("Input: native_raydiosity_probe_seed\n");
+      printf("Input: native_raydiosity_probe_reduction\n");
+      printf("Input: native_raydiosity_probe_batch\n");
+      printf("Input: native_raydiosity_children\n");
+      printf("Output: native_raydiosity_parent_records\n");
+      printf("XML: native_fog_shadow_buffer\n");
+      printf("XML: native_fog_surface_stack\n");
+      printf("XML: native_fog_transparent_film\n");
+      printf("Output: raw_camera_sample_field\n");
+      printf("XML: native_raydiosity_receiver\n");
+      printf("XML: native_surface_transmission\n");
+      printf("Integrator: native_surface_recursion_limit\n");
+      printf("Integrator: native_shadow_recursion_limit\n");
+      printf("Integrator: native_fog_disable_indirect\n");
+      printf("Integrator: native_balanced_suns\n");
+      printf("Integrator: native_balanced_suns_arbitrary_count\n");
+      printf("XML: native_haze\n");
+      printf("XML: native_global_volume\n");
+      printf("XML: native_global_shadow_sidedness\n");
+      printf("XML: native_mixed_volumes\n");
+      printf("Output: cycles_field_input_v3_straight\n");
       printf("Refraction BSDF: allow_same_side_transmission\n");
     }
     exit(EXIT_SUCCESS);
@@ -532,6 +963,9 @@ static void options_parse(const int argc, const char **argv)
     fprintf(stderr, "--field-input requires a path distinct from --output and --depth-output\n");
     exit(EXIT_FAILURE);
   }
+  if (options.raw_camera_sample_field && options.field_input_filepath.empty()) {
+    throw std::invalid_argument("--raw-camera-sample-field requires --field-input.");
+  }
 
   if (ssname == "osl") {
     options.scene_params.shadingsystem = SHADINGSYSTEM_OSL;
@@ -550,12 +984,17 @@ static void options_parse(const int argc, const char **argv)
 
   /* find matching device */
   const DeviceType device_type = Device::type_from_string(devicename.c_str());
+  if (native_metal_robust_bvh && device_type != DEVICE_METAL) {
+    fprintf(stderr, "--native-metal-robust-bvh requires --device METAL\n");
+    exit(EXIT_FAILURE);
+  }
 
   bool device_available = false;
   bool device_driver_outdated = false;
   for (const DeviceInfo &info : Device::available_devices(DEVICE_MASK(device_type))) {
     if (info.meets_driver_requirement) {
       options.session_params.device = info;
+      options.session_params.device.native_metal_robust_bvh = native_metal_robust_bvh;
       device_available = true;
       break;
     }
@@ -592,13 +1031,119 @@ static void options_parse(const int argc, const char **argv)
     fprintf(stderr, "No file path specified\n");
     exit(EXIT_FAILURE);
   }
+  if (!options.camera_mask_filepath.empty()) {
+    if (!options.session_params.background) {
+      throw std::invalid_argument("Camera mask requires background rendering");
+    }
+    options.session_params.use_resolution_divider = false;
+  }
+  if (!options.camera_raster_offsets_filepath.empty()) {
+    if (!options.session_params.background) {
+      throw std::invalid_argument("Camera raster offsets require background rendering");
+    }
+    options.session_params.use_resolution_divider = false;
+  }
+  if (!options.camera_native_fog_cones_filepath.empty()) {
+    if (!options.session_params.background || options.field_input_filepath.empty()) {
+      throw std::invalid_argument(
+          "Camera native Fog cones require background rendering with --field-input");
+    }
+    options.session_params.use_resolution_divider = false;
+  }
+  if (options.native_raydiosity_probe_seed != 0 &&
+      (!options.samples_specified || options.session_params.samples != 1 ||
+       !options.session_params.background || options.field_input_filepath.empty() ||
+       options.camera_native_fog_cones_filepath.empty() ||
+       options.scene_params.shadingsystem != SHADINGSYSTEM_SVM))
+  {
+    throw std::invalid_argument(
+        "Native Raydiosity probe requires --samples 1, background rendering, --field-input, "
+        "SVM and --camera-native-fog-cones.");
+  }
+  if (options.native_raydiosity_probe_seed != 0 && options.session_params.use_auto_tile) {
+    throw std::invalid_argument("Native Raydiosity probe requires a full buffer without --tile-size.");
+  }
+  if (!options.native_raydiosity_reduction_filepath.empty() &&
+      options.native_raydiosity_probe_seed == 0)
+  {
+    throw std::invalid_argument("Native Raydiosity reduction requires an unmasked material-hit probe.");
+  }
+  if (!options.native_parent_filepath.empty()) {
+    if (!options.samples_specified || options.session_params.samples != 1 ||
+        !options.session_params.background || options.field_input_filepath.empty() ||
+        options.session_params.use_auto_tile || options.native_raydiosity_probe_seed != 0 ||
+        options.scene_params.shadingsystem != SHADINGSYSTEM_SVM)
+    {
+      throw std::invalid_argument(
+          "Native Raydiosity parent records require an SVM background field render with --samples 1, "
+          "without tiling or a probe seed.");
+    }
+    options.session_params.use_resolution_divider = false;
+    const auto parent_path = std::filesystem::u8path(options.native_parent_filepath);
+    if (std::filesystem::is_directory(parent_path) ||
+        (parent_path.has_parent_path() && !std::filesystem::is_directory(parent_path.parent_path())))
+    {
+      throw std::invalid_argument("Native Raydiosity parent records require a writable output directory.");
+    }
+    for (const string *other : {&options.filepath,
+                                &options.camera_mask_filepath,
+                                &options.camera_raster_offsets_filepath,
+                                &options.camera_native_fog_cones_filepath,
+                                &options.output_filepath,
+                                &options.depth_filepath,
+                                &options.field_input_filepath})
+    {
+      if (!other->empty()) {
+        const auto path = std::filesystem::u8path(*other);
+        std::error_code error;
+        if (std::filesystem::weakly_canonical(parent_path) == std::filesystem::weakly_canonical(path) ||
+            std::filesystem::equivalent(parent_path, path, error))
+        {
+          throw std::invalid_argument("Native Raydiosity parent records require a distinct output path.");
+        }
+      }
+    }
+  }
+  if (!options.native_raydiosity_children_filepath.empty()) {
+    if (!options.samples_specified || options.session_params.samples != 1 ||
+        !options.session_params.background || options.field_input_filepath.empty() ||
+        options.session_params.use_auto_tile ||
+        options.scene_params.shadingsystem != SHADINGSYSTEM_SVM)
+    {
+      throw std::invalid_argument(
+          "Native Raydiosity children require an SVM background field render with --samples 1 "
+          "and without tiling.");
+    }
+    if (!options.camera_mask_filepath.empty() || !options.camera_raster_offsets_filepath.empty() ||
+        !options.camera_native_fog_cones_filepath.empty() || !options.native_parent_filepath.empty() ||
+        options.native_raydiosity_probe_seed != 0 ||
+        !options.native_raydiosity_reduction_filepath.empty())
+    {
+      throw std::invalid_argument(
+          "Native Raydiosity children cannot be combined with camera or other Raydiosity inputs.");
+    }
+    options.session_params.use_resolution_divider = false;
+    for (const string *source : {&options.filepath, &options.native_raydiosity_children_filepath}) {
+      const auto input_path = std::filesystem::u8path(*source);
+      for (const string *output :
+           {&options.field_input_filepath, &options.output_filepath, &options.depth_filepath})
+      {
+        std::error_code error;
+        if (!output->empty() &&
+            std::filesystem::equivalent(input_path, std::filesystem::u8path(*output), error))
+        {
+          throw std::invalid_argument("Native Raydiosity inputs must be distinct from render outputs.");
+        }
+      }
+    }
+  }
 }
 
 CCL_NAMESPACE_END
 
 using namespace ccl;
 
-int main(const int argc, const char **argv)
+int main(const int argc, const char **argv) try
 {
   log_init(nullptr);
   path_init();
@@ -610,6 +1155,13 @@ int main(const int argc, const char **argv)
 #endif
     session_init();
     options.session->wait();
+    /* A device error can stop the session before the output driver is called. */
+    if (options.session->progress.get_error()) {
+      fprintf(stderr, "Cycles render failed: %s\n",
+              options.session->progress.get_error_message().c_str());
+      options.session.reset();
+      return EXIT_FAILURE;
+    }
     const bool output_failed = options.output_driver && options.output_driver->failed();
     session_exit();
     if (output_failed) {
@@ -634,4 +1186,10 @@ int main(const int argc, const char **argv)
 #endif
 
   return 0;
+}
+catch (const std::invalid_argument &error) {
+  LOG_ERROR << error.what();
+  /* Tear down the session while its scheduler and logging are still alive. */
+  options.session.reset();
+  return EXIT_FAILURE;
 }

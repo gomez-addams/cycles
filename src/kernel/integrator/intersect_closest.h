@@ -23,8 +23,9 @@ ccl_device_forceinline bool integrator_intersect_skip_lights(KernelGlobals kg,
   /* When direct lighting is disabled for baking, we skip light sampling in
    * integrate_surface_direct_light for the first bounce. Therefore, in order
    * for MIS to be consistent, we also need to skip evaluating lights here. */
-  return (kernel_data.integrator.filter_closures & FILTER_CLOSURE_DIRECT_LIGHT) &&
-         (INTEGRATOR_STATE(state, path, bounce) == 1);
+  return path_state_native_raydiosity_probe_primary(kg, INTEGRATOR_STATE(state, path, flag)) ||
+         ((kernel_data.integrator.filter_closures & FILTER_CLOSURE_DIRECT_LIGHT) &&
+          (INTEGRATOR_STATE(state, path, bounce) == 1));
 }
 
 ccl_device_forceinline bool integrator_intersect_terminate(KernelGlobals kg,
@@ -227,7 +228,9 @@ ccl_device_forceinline void integrator_intersect_next_kernel(
 {
   /* Continue with volume kernel if we are inside a volume, regardless if we hit anything. */
 #ifdef __VOLUME__
-  if (!integrator_state_volume_stack_is_empty(kg, state)) {
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) ||
+      !integrator_state_volume_stack_is_empty(kg, state))
+  {
     const bool hit_surface = hit && !(isect->type & PRIMITIVE_LAMP);
     const int shader = (hit_surface) ? intersection_get_shader(kg, isect) : SHADER_NONE;
     const int flags = (hit_surface) ? kernel_data_fetch(shaders, shader).flags : 0;
@@ -397,24 +400,36 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
 
   /* Record the first geometric hit before transmission and exclude lights. */
   const int field_depth_offset = kernel_data.film.pass_primary_hit_depth;
-  if (field_depth_offset != PASS_UNUSED && hit && !(isect.type & PRIMITIVE_LAMP) &&
-      (path_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
-      !(path_flag & PATH_RAY_SHADOW_CATCHER_PASS) &&
-      INTEGRATOR_STATE(state, path, bounce) == 0 &&
-      INTEGRATOR_STATE(state, path, transparent_bounce) == 0)
+  if (field_depth_offset != PASS_UNUSED && hit && !(isect.type & PRIMITIVE_LAMP))
   {
-    /* The ray direction is unit length, but its origin has advanced to the near plane.
-     * The lateral raster offset of an orthographic ray has zero projection onto it. */
-    const float depth = isect.t + dot(ray.P - camera_position(kg), ray.D);
-    if (depth > 0.0f && isfinite_safe(depth)) {
-      ccl_global float *pixel = film_pass_pixel_render_buffer(kg, state, render_buffer) +
-                                field_depth_offset;
-      /* A zeroed slot is a miss. Probe again after an exchange because Metal's weak
-       * compare-exchange can also return the expected value after a spurious failure. */
-      float previous = 0.0f;
-      do {
-        previous = atomic_compare_and_swap_float(pixel, previous, depth);
-      } while (previous == 0.0f || previous > depth);
+    if (kernel_data.native_raydiosity_probe_seed == -1) {
+      if (INTEGRATOR_STATE(state, path, bounce) == 1 &&
+          INTEGRATOR_STATE(state, path, transparent_bounce) == 0 &&
+          INTEGRATOR_STATE(state, path, volume_bounds_bounce) == 0 &&
+          isect.t > 0.0f && isfinite_safe(isect.t))
+      {
+        ccl_global float *pixel = film_pass_pixel_render_buffer(kg, state, render_buffer);
+        film_overwrite_pass_float(pixel + field_depth_offset, isect.t);
+      }
+    }
+    else if ((path_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
+             !(path_flag & PATH_RAY_SHADOW_CATCHER_PASS) &&
+             INTEGRATOR_STATE(state, path, bounce) == 0 &&
+             INTEGRATOR_STATE(state, path, transparent_bounce) == 0)
+    {
+      /* The ray direction is unit length, but its origin has advanced to the near plane.
+       * The lateral raster offset of an orthographic ray has zero projection onto it. */
+      const float depth = isect.t + dot(ray.P - camera_position(kg), ray.D);
+      if (depth > 0.0f && isfinite_safe(depth)) {
+        ccl_global float *pixel = film_pass_pixel_render_buffer(kg, state, render_buffer) +
+                                  field_depth_offset;
+        /* A zeroed slot is a miss. Probe again after an exchange because Metal's weak
+         * compare-exchange can also return the expected value after a spurious failure. */
+        float previous = 0.0f;
+        do {
+          previous = atomic_compare_and_swap_float(pixel, previous, depth);
+        } while (previous == 0.0f || previous > depth);
+      }
     }
   }
 

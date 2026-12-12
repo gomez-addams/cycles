@@ -40,6 +40,8 @@ class DeviceScene {
 
   /* objects */
   device_vector<KernelObject> objects;
+  device_vector<KernelNativeGlobalVolume> native_global_volumes;
+  device_vector<float> native_volume_data;
   device_vector<Transform> object_motion_pass;
   device_vector<DecomposedTransform> object_motion;
   device_vector<uint> object_flag;
@@ -84,6 +86,10 @@ class DeviceScene {
 
   /* integrator */
   device_vector<float> sample_pattern_lut;
+  device_vector<uint8_t> camera_pixel_mask;
+  device_vector<float2> camera_raster_offsets;
+  device_vector<float2> camera_native_fog_cones;
+  device_vector<float4> native_raydiosity_children;
 
   /* IES lights */
   device_vector<float> ies_lights;

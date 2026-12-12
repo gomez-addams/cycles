@@ -23,6 +23,8 @@ KERNEL_DATA_ARRAY(float2, prim_time)
 
 /* objects */
 KERNEL_DATA_ARRAY(KernelObject, objects)
+KERNEL_DATA_ARRAY(KernelNativeGlobalVolume, native_global_volumes)
+KERNEL_DATA_ARRAY(float, native_volume_data)
 KERNEL_DATA_ARRAY(Transform, object_motion_pass)
 KERNEL_DATA_ARRAY(DecomposedTransform, object_motion)
 KERNEL_DATA_ARRAY(uint, object_flag)
@@ -30,6 +32,10 @@ KERNEL_DATA_ARRAY(uint, object_prim_offset)
 
 /* cameras */
 KERNEL_DATA_ARRAY(DecomposedTransform, camera_motion)
+KERNEL_DATA_ARRAY(uint8_t, camera_pixel_mask)
+KERNEL_DATA_ARRAY(float2, camera_raster_offsets)
+KERNEL_DATA_ARRAY(float2, camera_native_fog_cones)
+KERNEL_DATA_ARRAY(float4, native_raydiosity_children)
 
 /* triangles */
 KERNEL_DATA_ARRAY(uint, tri_shader)

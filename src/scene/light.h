@@ -162,6 +162,8 @@ class SunLight : public Light {
   };
 
   NODE_SOCKET_API(float, angle)
+  NODE_SOCKET_API(float3, native_shadow_origin)
+  NODE_SOCKET_API(bool, has_native_shadow_origin)
 };
 
 class BackgroundLight : public Light {

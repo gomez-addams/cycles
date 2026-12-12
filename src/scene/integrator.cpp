@@ -63,6 +63,9 @@ NODE_DEFINE(Integrator)
 
   SOCKET_INT(transparent_min_bounce, "Transparent Min Bounce", 0);
   SOCKET_INT(transparent_max_bounce, "Transparent Max Bounce", 7);
+  SOCKET_INT(native_surface_recursion_limit, "Native Surface Recursion Limit", -1);
+  SOCKET_BOOLEAN(native_fog_disable_indirect, "Native Fog Disable Indirect", false);
+  SOCKET_BOOLEAN(native_balanced_suns, "Native Balanced Suns", false);
 
 #ifdef WITH_CYCLES_DEBUG
   static NodeEnum direct_light_sampling_type_enum;
@@ -236,6 +239,8 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
   /* Unlike other type of bounces, 0 transparent bounce means there is no transparent bounce in the
    * scene. */
   kintegrator->transparent_max_bounce = transparent_max_bounce;
+  kintegrator->native_surface_recursion_limit = native_surface_recursion_limit;
+  dscene->data.native_fog_disable_indirect = native_fog_disable_indirect;
 
   kintegrator->ao_bounces = (ao_factor != 0.0f) ? ao_bounces : 0;
   kintegrator->ao_bounces_distance = ao_distance;
@@ -249,10 +254,13 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
 #endif
 
   /* Transparent Shadows
-   * We only need to enable transparent shadows, if we actually have
-   * transparent shaders in the scene. Otherwise we can disable it
-   * to improve performance a bit. */
-  kintegrator->transparent_shadows = false;
+   * The transparent shadow path also evaluates shadow-casting global volumes on ray misses. */
+  kintegrator->transparent_shadows = std::any_of(
+      scene->native_global_volumes.begin(),
+      scene->native_global_volumes.end(),
+      [](const Scene::NativeGlobalVolume &volume) {
+        return volume.volume.native_fog_flags & NATIVE_VOLUME_CAST_SHADOWS;
+      });
   for (Shader *shader : scene->shaders) {
     if (shader->reference_count() == 0) {
       continue;

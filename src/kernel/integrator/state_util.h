@@ -72,7 +72,7 @@ ccl_device_forceinline void integrator_state_read_ray(ConstIntegratorState state
 /* Shadow Ray */
 
 ccl_device_forceinline void integrator_state_write_shadow_ray(
-    IntegratorShadowState state, const ccl_private Ray *ccl_restrict ray)
+    KernelGlobals kg, IntegratorShadowState state, const ccl_private Ray *ccl_restrict ray)
 {
   INTEGRATOR_STATE_WRITE(state, shadow_ray, P) = ray->P;
   INTEGRATOR_STATE_WRITE(state, shadow_ray, D) = ray->D;
@@ -81,6 +81,9 @@ ccl_device_forceinline void integrator_state_write_shadow_ray(
   INTEGRATOR_STATE_WRITE(state, shadow_ray, time) = ray->time;
   INTEGRATOR_STATE_WRITE(state, shadow_ray, dP) = ray->dP;
   INTEGRATOR_STATE_WRITE(state, shadow_ray, dD) = ray->dD;
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) {
+    INTEGRATOR_STATE_WRITE(state, shadow_path, native_fog_span_start) = ray->tmin;
+  }
 }
 
 ccl_device_forceinline void integrator_state_read_shadow_ray(ConstIntegratorShadowState state,

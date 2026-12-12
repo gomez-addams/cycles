@@ -99,6 +99,9 @@ MetalDevice::MetalDevice(const DeviceInfo &info, Stats &stats, Profiler &profile
     if (const char *metalrt = getenv("CYCLES_METALRT")) {
       use_metalrt = (atoi(metalrt) != 0);
     }
+    if (info.native_metal_robust_bvh) {
+      use_metalrt = false;
+    }
 
     if (const char *str = getenv("CYCLES_METALRT_EXTENDED_LIMITS")) {
       use_metalrt_extended_limits = (atoi(str) != 0);
@@ -352,6 +355,9 @@ string MetalDevice::preprocess_source(MetalPipelineType pso_type,
     if (use_metalrt_extended_limits) {
       global_defines += "#define __METALRT_EXTENDED_LIMITS__\n";
     }
+  }
+  else if (info.native_metal_robust_bvh) {
+    global_defines += "#define __NATIVE_METAL_ROBUST_BVH__\n";
   }
 
 #  ifdef WITH_CYCLES_DEBUG

@@ -84,6 +84,7 @@ ccl_device int subsurface_bounce(KernelGlobals kg,
   const ccl_private Bssrdf *bssrdf = (const ccl_private Bssrdf *)sc;
 
   /* Setup ray into surface. */
+  path_state_reset_native_fog_cone(kg, state);
   INTEGRATOR_STATE_WRITE(state, ray, P) = sd->P;
   INTEGRATOR_STATE_WRITE(state, ray, tmin) = 0.0f;
   INTEGRATOR_STATE_WRITE(state, ray, tmax) = FLT_MAX;

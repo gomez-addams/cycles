@@ -162,6 +162,43 @@ class Scene : public NodeOwner {
   unique_ptr_vector<Object> objects;
   unique_ptr_vector<Procedural> procedurals;
 
+  struct NativeGlobalVolume {
+    KernelNativeGlobalVolume volume;
+    array<float> haze;
+    float3 fog_ambient;
+    float3 fog_direct;
+    float3 fog_positional_tint;
+  };
+  vector<NativeGlobalVolume> native_global_volumes;
+
+  struct NativeFogLight {
+    float3 position;
+    float3 color;
+    float intensity;
+    float threshold;
+    float free_distance;
+    float attenuation;
+    bool linear;
+    float3 direction;
+    float inner;
+    float outer;
+    bool casts_shadows;
+    float shadow_transmission_threshold;
+    float3 buffer_inward;
+    float3 buffer_upward;
+  };
+  struct NativeFogSampling {
+    float step_multiplier;
+    float max_steps;
+    float cone_tangent;
+    float cone_base;
+    float ray_min_distance;
+    bool shadows;
+    float shadow_buffer_softness;
+  };
+  NativeFogSampling native_fog_sampling = {};
+  vector<NativeFogLight> native_fog_lights;
+
   /* data managers */
   unique_ptr<ImageManager> image_manager;
   unique_ptr<LightManager> light_manager;

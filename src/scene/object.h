@@ -69,8 +69,24 @@ class Object : public Node {
 
   NODE_SOCKET_API(float, ao_distance)
 
+  NODE_SOCKET_API(float, native_fog_density)
+  NODE_SOCKET_API(float3, native_fog_color)
+  NODE_SOCKET_API(float3, native_fog_ambient)
+  NODE_SOCKET_API(float3, native_fog_direct)
+  NODE_SOCKET_API(float3, native_fog_positional_tint)
+  NODE_SOCKET_API(bool, native_raydiosity_receiver)
+  NODE_SOCKET_API(bool, native_fog_sampled)
+  NODE_SOCKET_API(bool, native_fog_logarithmic)
+  NODE_SOCKET_API(bool, native_fog_surface_stack)
+  NODE_SOCKET_API_ARRAY(array<float>, native_haze)
+  /* -1 when XML omits sidedness, otherwise 0 for one-sided or 1 for two-sided. */
+  NODE_SOCKET_API(int, native_shadow_two_sided)
+  /* -1 when no native scalar surface transmission was authored. */
+  NODE_SOCKET_API(float, native_surface_transmission)
+
   NODE_SOCKET_API(ustring, lightgroup)
   NODE_SOCKET_API(uint, receiver_light_set)
+  NODE_SOCKET_API(int, glossy_path_light_set)
   NODE_SOCKET_API(uint64_t, light_set_membership)
   NODE_SOCKET_API(uint, blocker_shadow_set)
   NODE_SOCKET_API(uint64_t, shadow_set_membership)

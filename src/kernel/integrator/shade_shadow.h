@@ -84,6 +84,14 @@ ccl_device_inline bool shadow_intersections_has_remaining(const uint packed_num_
 }
 
 #ifdef __TRANSPARENT_SHADOWS__
+#  ifdef __VOLUME__
+ccl_device_inline float native_shadow_span_start(const IntegratorShadowState state, const int hit)
+{
+  return (hit == 0) ? INTEGRATOR_STATE(state, shadow_path, native_fog_span_start) :
+                      INTEGRATOR_STATE_ARRAY(state, shadow_isect, hit - 1, t);
+}
+#  endif
+
 ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shadow(
     KernelGlobals kg, IntegratorShadowState state, const int num_hits, const int hit)
 {
@@ -125,8 +133,42 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
   }
 
 #  ifdef __VOLUME__
-  /* Exit/enter volume. */
-  volume_stack_enter_exit<true>(kg, state, shadow_sd);
+  if (native_fog_sample_active(kg, state)) {
+    /* Native volume-light rays keep the source stack but skip medium transmission. */
+  }
+  else if (kernel_data.kernel_features &
+           (KERNEL_FEATURE_NATIVE_FOG | KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME))
+  {
+    const float start = native_shadow_span_start(state, hit);
+    const ccl_global KernelObject &object = kernel_data_fetch(objects, isect.object);
+    if (start != FLT_MAX) {
+      const bool outgoing = (shadow_sd->runtime_flag & SR_BACKFACING) &&
+                            !(object.native_fog_flags & NATIVE_SHADOW_TWO_SIDED);
+      NativeFogTransmission transmission = {one_spectrum(), 1.0f};
+      if (outgoing) {
+        if (shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME) {
+          transmission = native_object_volume_transmission<true>(
+              kg, object, &ray, start, isect.t - start);
+        }
+      }
+      else if (integrator_state_shadow_volume_stack_is_empty(kg, state)) {
+        transmission = native_global_volume_transmission<true>(
+            kg, &ray, start, isect.t - start, 0.0f);
+      }
+      else {
+        /* The inherited medium shades the span even if its boundary does not cast shadows. */
+        const VolumeStack medium = volume_stack_read<true>(state, 0);
+        const ccl_global KernelObject &volume = kernel_data_fetch(objects, medium.object);
+        transmission = native_object_volume_transmission<false>(
+            kg, volume, &ray, start, isect.t - start);
+      }
+      INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) *= transmission.color;
+    }
+    /* Ordinary native transparent shadow hits retain their incoming medium. */
+  }
+  else {
+    volume_stack_enter_exit<true>(kg, state, shadow_sd);
+  }
 #  endif
 
   /* Disable transparent shadows for ray portals */
@@ -141,8 +183,21 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
   if (is_zero(throughput)) {
     return TRANSPARENT_SHADOW_EVAL_OPAQUE;
   }
+#  ifdef __VOLUME__
+  if (native_fog_sample_active(kg, state) && !(shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME)) {
+    /* Native checks the transmitted light before Fog weight/tint, even for subtractive light. */
+    const float threshold = INTEGRATOR_STATE(state, shadow_path, native_fog_sample_shadow_threshold);
+    const float3 color = spectrum_to_rgb(throughput);
+    if (!native_fog_shadow_above_threshold(color, threshold)) {
+      return TRANSPARENT_SHADOW_EVAL_OPAQUE;
+    }
+  }
+#  endif
 
   INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) = throughput;
+  if (kernel_data.integrator.native_surface_recursion_limit >= 0) {
+    INTEGRATOR_STATE_WRITE(state, shadow_path, native_recursion_remaining) -= 1;
+  }
   INTEGRATOR_STATE_WRITE(state, shadow_path, transparent_bounce) += 1;
   INTEGRATOR_STATE_WRITE(state, shadow_path, rng_offset) += PRNG_BOUNCE_NUM;
 
@@ -223,7 +278,25 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_shadow(
         (hit < num_recorded_hits || !shadow_intersections_has_remaining(packed_num_hits)))
     {
 #  ifdef __VOLUME__
-      if (!integrator_state_shadow_volume_stack_is_empty(kg, state)) {
+      if (native_fog_sample_active(kg, state)) {
+        /* Skip native medium transmission for every volume-light shadow span. */
+      }
+      else if (hit == num_recorded_hits &&
+               (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME))
+      {
+        Ray ray ccl_optional_struct_init;
+        integrator_state_read_shadow_ray(state, &ray);
+        const float start = native_shadow_span_start(state, hit);
+        if (start != FLT_MAX) {
+          const float span = min(ray.tmax - start, 1.0e6f);
+          INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) *=
+              native_global_volume_transmission<true>(kg, &ray, start, span, 0.0f).color;
+        }
+      }
+      else if (!(kernel_data.kernel_features &
+                 (KERNEL_FEATURE_NATIVE_FOG | KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME)) &&
+               !integrator_state_shadow_volume_stack_is_empty(kg, state))
+      {
         Spectrum throughput = INTEGRATOR_STATE(state, shadow_path, throughput);
         const TransparentShadowEvalResult result = integrate_transparent_volume_shadow(
             kg, state, num_hits, hit, num_recorded_hits, &throughput);
@@ -249,22 +322,68 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_shadow(
      * INTERSECT_SHADOW kernel. */
   }
 
-  if (shadow_intersections_has_remaining(packed_num_hits)) {
-    /* There are more hits that we could not recorded due to memory usage,
-     * adjust ray to intersect again from the last hit. */
-    const float last_hit_t = INTEGRATOR_STATE_ARRAY(state, shadow_isect, num_recorded_hits - 1, t);
-    INTEGRATOR_STATE_WRITE(state, shadow_ray, tmin) = intersection_t_offset(last_hit_t);
-  }
-
   return TRANSPARENT_SHADOW_EVAL_CONTINUE;
 }
 #endif /* __TRANSPARENT_SHADOWS__ */
+
+#ifdef __VOLUME__
+ccl_device_inline void native_fog_shade_buffer_probe(KernelGlobals kg,
+                                                     IntegratorShadowState state,
+                                                     ccl_global float *ccl_restrict render_buffer)
+{
+  const bool found = INTEGRATOR_STATE(state, shadow_path, packed_num_hits) != 0;
+  float depth = FLT_MAX;
+  bool transmissive = false;
+  if (found) {
+    Intersection hit ccl_optional_struct_init;
+    integrator_state_read_shadow_isect(state, &hit, 0);
+    depth = INTEGRATOR_STATE(state, shadow_path, native_fog_buffer_depth);
+#  ifdef __TRANSPARENT_SHADOWS__
+    const uint corner = INTEGRATOR_STATE(state, shadow_path, native_fog_buffer_corner);
+    if (corner == 0 || corner == 4) {
+      Ray ray ccl_optional_struct_init;
+      integrator_state_read_shadow_ray(state, &ray);
+      ShaderDataTinyStorage storage;
+      ccl_private ShaderData *sd = AS_SHADER_DATA(&storage);
+      shader_setup_from_ray(kg, sd, &ray, &hit);
+      if (sd->shader_flag & SD_HAS_TRANSPARENT_SHADOW) {
+        surface_shader_eval<KERNEL_FEATURE_NODE_MASK_SURFACE_SHADOW>(
+            kg, state, sd, nullptr, PATH_RAY_VISIBILITY_SHADOW, PATH_RAY_FLAG_NONE);
+        if (sd->runtime_flag & SR_CACHE_MISS) {
+          integrator_shadow_path_cache_miss(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
+          return;
+        }
+        const float3 transmitted_white = spectrum_to_rgb(surface_shader_transparency(sd));
+        const float threshold = INTEGRATOR_STATE(state, shadow_path, native_fog_sample_shadow_threshold);
+        transmissive = !(sd->runtime_flag & SR_RAY_PORTAL) &&
+                       native_fog_shadow_above_threshold(transmitted_white, threshold);
+      }
+    }
+#  endif
+  }
+  native_fog_finish_buffer_probe(kg, state, render_buffer, depth, transmissive);
+}
+#endif
 
 ccl_device void integrator_shade_shadow(KernelGlobals kg,
                                         IntegratorShadowState state,
                                         ccl_global float *ccl_restrict render_buffer)
 {
   PROFILING_INIT(kg, PROFILING_SHADE_SHADOW_SETUP);
+#ifdef __VOLUME__
+  const bool sampled_fog = native_fog_sample_active(kg, state);
+  if (sampled_fog) {
+    const uint status = INTEGRATOR_STATE(state, shadow_path, native_fog_sample_status);
+    if (status == NATIVE_FOG_SAMPLE_BUFFER_PROBE) {
+      native_fog_shade_buffer_probe(kg, state, render_buffer);
+      return;
+    }
+    if (status != NATIVE_FOG_SAMPLE_TRACING) {
+      native_fog_advance_samples(kg, state, render_buffer, false);
+      return;
+    }
+  }
+#endif
   const uint packed_num_hits = INTEGRATOR_STATE(state, shadow_path, packed_num_hits);
 
 #ifdef __TRANSPARENT_SHADOWS__
@@ -276,6 +395,12 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
     return;
   }
   if (result == TRANSPARENT_SHADOW_EVAL_OPAQUE) {
+#  ifdef __VOLUME__
+    if (sampled_fog) {
+      native_fog_advance_samples(kg, state, render_buffer, false);
+      return;
+    }
+#  endif
     integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
     return;
   }
@@ -284,12 +409,24 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
 #endif
 
   if (shadow_intersections_has_remaining(packed_num_hits)) {
-    /* More intersections to find, continue shadow ray. */
+    /* Update the ray's intersection minimum and native span start before requeuing it. */
+    const float last_hit_t = INTEGRATOR_STATE_ARRAY(
+        state, shadow_isect, INTEGRATOR_SHADOW_ISECT_SIZE - 1, t);
+    INTEGRATOR_STATE_WRITE(state, shadow_ray, tmin) = intersection_t_offset(last_hit_t);
+    if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) {
+      INTEGRATOR_STATE_WRITE(state, shadow_path, native_fog_span_start) = last_hit_t;
+    }
     integrator_shadow_path_next(
         state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW);
     return;
   }
 
+#ifdef __VOLUME__
+  if (sampled_fog) {
+    native_fog_advance_samples(kg, state, render_buffer, true);
+    return;
+  }
+#endif
   guiding_record_direct_light(kg, state);
   film_write_direct_light(kg, state, render_buffer);
   integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);

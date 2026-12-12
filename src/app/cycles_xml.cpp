@@ -3,7 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <stdexcept>
 
 #include "graph/node_xml.h"
 
@@ -41,8 +45,10 @@ struct XMLReadState : public XMLReader {
   string base;              /* Base path to current file. */
   float dicing_rate = 1.0f; /* Current dicing rate. */
   Object *object = nullptr; /* Current object. */
+  bool &native_fog_transparent_film;
 
-  XMLReadState()
+  explicit XMLReadState(bool &native_fog_transparent_film)
+      : native_fog_transparent_film(native_fog_transparent_film)
   {
     tfm = transform_identity();
   }
@@ -188,6 +194,11 @@ static void xml_read_camera(XMLReadState &state, const xml_node node)
   cam->set_full_width(width);
   cam->set_full_height(height);
 
+  /* Centered pinhole metadata describes this camera element only. */
+  cam->set_default_value(*cam->get_native_pinhole_center_socket());
+  cam->set_default_value(*cam->get_native_pinhole_raster_size_socket());
+  cam->set_default_value(*cam->get_native_pinhole_step_socket());
+  cam->set_default_value(*cam->get_native_pinhole_forward_socket());
   xml_read_node(state, cam, node);
 
   cam->set_matrix(state.tfm);
@@ -363,6 +374,14 @@ static void xml_read_shader(XMLReadState &state, const xml_node node)
 
 static void xml_read_background(XMLReadState &state, const xml_node node)
 {
+  if (const auto fog_film = node.attribute("native_fog_transparent_film")) {
+    const string mode = fog_film.value();
+    if (mode != "true" && mode != "false" && mode != "1" && mode != "0") {
+      throw std::invalid_argument("Invalid native Fog transparent film setting.");
+    }
+    state.native_fog_transparent_film = mode == "true" || mode == "1";
+  }
+
   /* Background Settings */
   xml_read_node(state, state.scene->background, node);
 
@@ -393,12 +412,121 @@ static Mesh *xml_add_mesh(Scene *scene, const Transform &tfm, Object *object)
   return mesh;
 }
 
+static Shader *xml_native_fog_boundary_shader(Scene *scene)
+{
+  /* A neutral, volume-only closure supplies boundaries for the native RGB integrator. */
+  unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+  AbsorptionVolumeNode *absorption = graph->create_node<AbsorptionVolumeNode>();
+  absorption->set_color(one_float3());
+  absorption->set_density(1.0f);
+  graph->connect(absorption->output("Volume"), graph->output()->input("Volume"));
+
+  Shader *shader = scene->create_node<Shader>();
+  shader->set_graph(std::move(graph));
+  shader->tag_update(scene);
+  return shader;
+}
+
+static void xml_validate_native_fog_mesh(const vector<packed_float3> &positions,
+                                         const vector<int> &verts,
+                                         const vector<int> &nverts)
+{
+  if (positions.empty()) {
+    throw std::invalid_argument("Native Fog requires a closed boundary mesh.");
+  }
+  for (const packed_float3 &p : positions) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+      throw std::invalid_argument("Native Fog boundary positions must be finite.");
+    }
+  }
+  for (const int index : verts) {
+    if (index < 0 || size_t(index) >= positions.size()) {
+      throw std::invalid_argument("Native Fog boundary has an invalid vertex index.");
+    }
+  }
+  std::map<std::pair<int, int>, size_t> edges;
+  vector<size_t> offsets;
+  size_t offset = 0;
+  for (const int count : nverts) {
+    if (count < 3 || size_t(count) > verts.size() - offset) {
+      throw std::invalid_argument("Native Fog boundary has an invalid face size.");
+    }
+    const size_t face = offsets.size();
+    for (int i = 0; i < count; i++) {
+      const int a = verts[offset + i];
+      const int b = verts[offset + (i + 1) % count];
+      if (a == b || !edges.emplace(std::pair{a, b}, face).second) {
+        throw std::invalid_argument("Native Fog requires a closed boundary with consistent winding.");
+      }
+    }
+    offsets.push_back(offset);
+    offset += count;
+  }
+  if (offset != verts.size() || offsets.empty()) {
+    throw std::invalid_argument("Native Fog requires a closed boundary mesh.");
+  }
+
+  /* Validate each shell in a local frame with double arithmetic. An inward shell must
+   * not be hidden by a larger outward shell, and finite float positions may enclose
+   * a volume greater than FLT_MAX. */
+  vector<bool> visited(offsets.size(), false);
+  vector<size_t> pending;
+  for (size_t root = 0; root < offsets.size(); root++) {
+    if (visited[root]) {
+      continue;
+    }
+    const packed_float3 &origin = positions[verts[offsets[root]]];
+    double six_volume = 0.0;
+    pending.clear();
+    pending.push_back(root);
+    visited[root] = true;
+    for (size_t i = 0; i < pending.size(); i++) {
+      const size_t face = pending[i];
+      const size_t first = offsets[face];
+      const int count = nverts[face];
+      for (int corner = 0; corner < count; corner++) {
+        const int a = verts[first + corner];
+        const int b = verts[first + (corner + 1) % count];
+        const auto paired = edges.find({b, a});
+        if (paired == edges.end()) {
+          throw std::invalid_argument("Native Fog requires a closed boundary with consistent winding.");
+        }
+        if (!visited[paired->second]) {
+          visited[paired->second] = true;
+          pending.push_back(paired->second);
+        }
+      }
+      const packed_float3 &a = positions[verts[first]];
+      const double ax = double(a.x) - origin.x, ay = double(a.y) - origin.y,
+                   az = double(a.z) - origin.z;
+      for (int corner = 1; corner + 1 < count; corner++) {
+        const packed_float3 &b = positions[verts[first + corner]];
+        const packed_float3 &c = positions[verts[first + corner + 1]];
+        const double bx = double(b.x) - origin.x, by = double(b.y) - origin.y,
+                     bz = double(b.z) - origin.z;
+        const double cx = double(c.x) - origin.x, cy = double(c.y) - origin.y,
+                     cz = double(c.z) - origin.z;
+        six_volume += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) +
+                      az * (bx * cy - by * cx);
+      }
+    }
+    if (!std::isfinite(six_volume) || six_volume <= 0.0) {
+      throw std::invalid_argument("Native Fog requires an outward-facing boundary with nonzero volume.");
+    }
+  }
+}
+
 static void xml_read_mesh(const XMLReadState &state, const xml_node node)
 {
   /* add mesh */
   Mesh *mesh = xml_add_mesh(state.scene, state.tfm, state.object);
   array<Node *> used_shaders = mesh->get_used_shaders();
-  used_shaders.push_back_slow(state.shader);
+  const bool native_fog = state.object && state.object->get_native_fog_density() >= 0.0f;
+  if (native_fog && (state.shader != state.scene->default_surface || !used_shaders.empty())) {
+    throw std::invalid_argument("Native Fog takes one boundary mesh with no assigned shader.");
+  }
+  used_shaders.push_back_slow(native_fog ? xml_native_fog_boundary_shader(state.scene) :
+                                         state.shader);
   mesh->set_used_shaders(used_shaders);
 
   /* read state */
@@ -423,6 +551,59 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
   }
   else if (xml_equal_string(node, "subdivision", "linear")) {
     mesh->set_subdivision_type(Mesh::SUBDIVISION_LINEAR);
+  }
+
+  if (native_fog) {
+    const float3 a = transform_get_column(&state.tfm, 0);
+    const float3 b = transform_get_column(&state.tfm, 1);
+    const float3 c = transform_get_column(&state.tfm, 2);
+    const float determinant = dot(a, cross(b, c));
+    if (mesh->get_subdivision_type() != Mesh::SUBDIVISION_NONE ||
+        !std::isfinite(determinant) || determinant <= 0.0f)
+    {
+      throw std::invalid_argument("Native Fog requires a non-subdivided, non-mirrored boundary mesh.");
+    }
+    xml_validate_native_fog_mesh(P, verts, nverts);
+  }
+
+  constexpr const char *bump_tangent_names[] = {"native_bump_tangent_u", "native_bump_tangent_v"};
+  const xml_attribute bump_tangent_attrs[] = {node.attribute(bump_tangent_names[0]),
+                                             node.attribute(bump_tangent_names[1])};
+  vector<float> bump_tangents[2];
+  const bool has_bump_tangents = bump_tangent_attrs[0] || bump_tangent_attrs[1];
+  if (has_bump_tangents) {
+    size_t corners = 0;
+    for (const int face_corners : nverts) {
+      if (face_corners < 3 || size_t(face_corners) > verts.size() - corners) {
+        throw std::invalid_argument("Invalid face sizes for native bump tangents.");
+      }
+      corners += face_corners;
+    }
+    if (!bump_tangent_attrs[0] || !bump_tangent_attrs[1] || corners == 0 ||
+        corners != verts.size() || mesh->get_subdivision_type() != Mesh::SUBDIVISION_NONE)
+    {
+      throw std::invalid_argument(
+          "Native bump tangents require two float3 arrays on nonsubdivided polygon corners.");
+    }
+
+    for (int axis = 0; axis < 2; ++axis) {
+      vector<string> tokens;
+      string_split(tokens, bump_tangent_attrs[axis].value());
+      if (tokens.size() % 3 != 0 || tokens.size() / 3 != corners) {
+        throw std::invalid_argument(
+            "Native bump tangents require one float3 entry per polygon corner.");
+      }
+      bump_tangents[axis].reserve(tokens.size());
+      for (const string &token : tokens) {
+        const char *start = token.c_str();
+        char *end = nullptr;
+        const float value = std::strtof(start, &end);
+        if (end == start || *end != '\0' || !std::isfinite(value)) {
+          throw std::invalid_argument("Invalid float in native bump tangents.");
+        }
+        bump_tangents[axis].push_back(value);
+      }
+    }
   }
 
   if (mesh->get_subdivision_type() == Mesh::SUBDIVISION_NONE) {
@@ -558,6 +739,24 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
         index_offset += nverts[i];
       }
     }
+
+    if (has_bump_tangents) {
+      for (int axis = 0; axis < 2; ++axis) {
+        Attribute *attr = mesh->attributes.add(
+            ustring(bump_tangent_names[axis]), TypeVector, ATTR_ELEMENT_CORNER);
+        packed_float3 *dst = attr->data_for_write<packed_float3>();
+        const vector<float> &src = bump_tangents[axis];
+        size_t corner_offset = 0;
+        for (const int face_corners : nverts) {
+          for (int j = 1; j + 1 < face_corners; ++j) {
+            for (const size_t corner : {corner_offset, corner_offset + j, corner_offset + j + 1}) {
+              *dst++ = make_float3(src[3 * corner], src[3 * corner + 1], src[3 * corner + 2]);
+            }
+          }
+          corner_offset += face_corners;
+        }
+      }
+    }
   }
   else {
     /* create vertices */
@@ -648,6 +847,28 @@ static void xml_read_light(XMLReadState &state, const xml_node node)
     return;
   }
 
+  const auto shadow_origin = node.attribute("native_shadow_origin");
+  float3 world_shadow_origin = zero_float3();
+  if (shadow_origin) {
+    if (light_type != "sun") {
+      throw std::invalid_argument("A native directional shadow origin requires a sun light.");
+    }
+    vector<string> coordinates;
+    string_split(coordinates, shadow_origin.value());
+    if (coordinates.size() != 3) {
+      throw std::invalid_argument("A native directional shadow origin requires three finite coordinates.");
+    }
+    for (size_t axis = 0; axis < coordinates.size(); ++axis) {
+      const char *start = coordinates[axis].c_str();
+      char *end = nullptr;
+      const float value = std::strtof(start, &end);
+      if (end == start || *end != '\0' || !std::isfinite(value)) {
+        throw std::invalid_argument("A native directional shadow origin requires three finite coordinates.");
+      }
+      world_shadow_origin[axis] = value;
+    }
+  }
+
   Light *light;
   if (light_type == "point") {
     light = scene->create_node<PointLight>();
@@ -683,6 +904,12 @@ static void xml_read_light(XMLReadState &state, const xml_node node)
   object->set_geometry(light);
 
   xml_read_node(state, light, node);
+  if (light_type == "sun") {
+    auto *sun = static_cast<SunLight *>(light);
+    /* The native origin is already in world space. Its presence implies validity. */
+    sun->set_has_native_shadow_origin(bool(shadow_origin));
+    sun->set_native_shadow_origin(world_shadow_origin);
+  }
 }
 
 /* Transform */
@@ -771,6 +998,324 @@ static void xml_read_state(XMLReadState &state, const xml_node node)
 
 /* Object */
 
+static float xml_native_fog_float(const string &token, const bool is_density)
+{
+  const char *start = token.c_str();
+  char *end = nullptr;
+  const float value = std::strtof(start, &end);
+  if (end == start || *end != '\0' || !std::isfinite(value) || value < 0.0f ||
+      (!is_density && value > 1.0f))
+  {
+    throw std::invalid_argument(is_density ? "Native Fog density must be finite and nonnegative." :
+                                             "Native Fog color channels must be in [0, 1].");
+  }
+  return value;
+}
+
+static float3 xml_read_native_fog_vector(const xml_attribute attr,
+                                        const bool signed_components,
+                                        const char *error)
+{
+  vector<string> tokens;
+  string_split(tokens, attr.value());
+  if (tokens.size() != 3) {
+    throw std::invalid_argument(error);
+  }
+  float channels[3];
+  for (int i = 0; i < 3; ++i) {
+    const char *start = tokens[i].c_str();
+    char *end = nullptr;
+    channels[i] = std::strtof(start, &end);
+    if (end == start || *end != '\0' || !std::isfinite(channels[i]) ||
+        (!signed_components && channels[i] < 0.0f))
+    {
+      throw std::invalid_argument(error);
+    }
+  }
+  return make_float3(channels[0], channels[1], channels[2]);
+}
+
+static float3 xml_read_native_fog_reflection(const xml_attribute attr, const bool direct)
+{
+  if (!attr) {
+    return zero_float3();
+  }
+  return xml_read_native_fog_vector(
+      attr,
+      direct,
+      direct ? "Native Fog reflection requires three finite channels." :
+               "Native Fog ambient requires three finite nonnegative channels.");
+}
+
+static float xml_read_native_fog_light_scalar(const xml_attribute attr, const bool signed_value)
+{
+  const char *start = attr.value();
+  char *end = nullptr;
+  const float value = std::strtof(start, &end);
+  if (end == start || *end != '\0' || !std::isfinite(value) || (!signed_value && value < 0.0f)) {
+    throw std::invalid_argument("Invalid native Fog light scalar.");
+  }
+  return value;
+}
+
+static bool xml_read_native_fog_bool(const xml_attribute attr)
+{
+  const string mode = attr.value();
+  if (mode != "true" && mode != "false" && mode != "1" && mode != "0") {
+    throw std::invalid_argument("Native Fog sampling mode must be a boolean.");
+  }
+  return mode == "true" || mode == "1";
+}
+
+static void xml_read_native_fog_sampling(XMLReadState &state, const xml_node node)
+{
+  Scene::NativeFogSampling &sampling = state.scene->native_fog_sampling;
+  if (!string_iequals(node.parent().name(), "cycles") || node.first_child() || sampling.max_steps) {
+    throw std::invalid_argument("Native Fog sampling requires a single top-level descriptor.");
+  }
+  sampling.step_multiplier = xml_read_native_fog_light_scalar(node.attribute("step_multiplier"),
+                                                              false);
+  sampling.max_steps = xml_read_native_fog_light_scalar(node.attribute("max_steps"), false);
+  sampling.cone_tangent = xml_read_native_fog_light_scalar(node.attribute("cone_tangent"), false);
+  sampling.cone_base = xml_read_native_fog_light_scalar(node.attribute("cone_base"), false);
+  sampling.ray_min_distance = xml_read_native_fog_light_scalar(node.attribute("ray_min_distance"),
+                                                               false);
+  sampling.shadows = xml_read_native_fog_bool(node.attribute("shadows"));
+  if (const auto softness = node.attribute("shadow_buffer_softness")) {
+    sampling.shadow_buffer_softness = xml_read_native_fog_light_scalar(softness, false);
+    if (sampling.shadow_buffer_softness <= 0.0f) {
+      throw std::invalid_argument("Native Fog shadow buffer softness must be positive.");
+    }
+  }
+  if (sampling.step_multiplier <= 0.0f || sampling.max_steps < 1.0f ||
+      sampling.max_steps > 1000000.0f || floorf(sampling.max_steps) != sampling.max_steps)
+  {
+    throw std::invalid_argument("Invalid native Fog sampling step settings.");
+  }
+}
+
+static void xml_read_native_fog_light(XMLReadState &state, const xml_node node)
+{
+  if (!string_iequals(node.parent().name(), "cycles") || node.first_child()) {
+    throw std::invalid_argument("Native Fog lights require a top-level descriptor.");
+  }
+  Scene::NativeFogLight light = {};
+  light.position = xml_read_native_fog_vector(
+      node.attribute("position"), true, "Native Fog light position requires three finite components.");
+  light.color = xml_read_native_fog_vector(
+      node.attribute("color"), true, "Native Fog light color requires three finite channels.");
+  light.intensity = xml_read_native_fog_light_scalar(node.attribute("intensity"), true);
+  light.threshold = xml_read_native_fog_light_scalar(node.attribute("threshold"), false);
+  light.free_distance = xml_read_native_fog_light_scalar(node.attribute("free_distance"), false);
+  const auto attenuation = node.attribute("attenuation");
+  light.attenuation = attenuation ? xml_read_native_fog_light_scalar(attenuation, false) : -1.0f;
+  const string linear = node.attribute("linear").value();
+  if (linear != "true" && linear != "false" && linear != "1" && linear != "0") {
+    throw std::invalid_argument("Native Fog light linear attenuation mode must be a boolean.");
+  }
+  light.linear = linear == "true" || linear == "1";
+  const auto cast_shadows = node.attribute("cast_shadows");
+  light.casts_shadows = cast_shadows && xml_read_native_fog_bool(cast_shadows);
+  const auto shadow_threshold = node.attribute("shadow_transmission_threshold");
+  light.shadow_transmission_threshold = shadow_threshold ?
+                                            xml_read_native_fog_light_scalar(shadow_threshold,
+                                                                             false) :
+                                            0.0f;
+
+  const auto direction = node.attribute("direction");
+  const auto inner = node.attribute("inner");
+  const auto outer = node.attribute("outer");
+  light.outer = -1.0f;
+  const auto sun = node.attribute("direction_to_sun");
+  if (sun) {
+    light.direction = xml_read_native_fog_vector(
+        sun, true, "Native Fog sun requires a direction.");
+    if (direction || inner || outer || attenuation || light.linear || light.free_distance != 0.0f ||
+        !light.casts_shadows ||
+        fabsf(len_squared(light.direction) - 1.0f) > 1.0e-4f)
+    {
+      throw std::invalid_argument("Native Fog sun requires a unit shadow direction.");
+    }
+    light.outer = -2.0f; /* Distinct from point (-1) and spot (nonnegative). */
+  }
+  if (direction || inner || outer) {
+    light.direction = xml_read_native_fog_vector(
+        direction, true, "Native Fog spot direction requires three finite components.");
+    light.inner = xml_read_native_fog_light_scalar(inner, false);
+    light.outer = xml_read_native_fog_light_scalar(outer, false);
+    if (fabsf(len_squared(light.direction) - 1.0f) > 1.0e-4f || light.inner > light.outer ||
+        light.outer > M_PI_F)
+    {
+      throw std::invalid_argument("Native Fog spot requires a unit direction and ordered cone angles.");
+    }
+  }
+  const auto inward = node.attribute("buffer_inward");
+  const auto upward = node.attribute("buffer_upward");
+  if (inward || upward) {
+    light.buffer_inward = xml_read_native_fog_vector(
+        inward, true, "Native Fog buffer inward axis requires three finite components.");
+    light.buffer_upward = xml_read_native_fog_vector(
+        upward, true, "Native Fog buffer upward axis requires three finite components.");
+    if (!light.casts_shadows || fabsf(len_squared(light.buffer_inward) - 1.0f) > 1.0e-4f ||
+        fabsf(len_squared(light.buffer_upward) - 1.0f) > 1.0e-4f ||
+        len_squared(cross(light.buffer_inward, light.buffer_upward)) < 1.0e-8f)
+    {
+      throw std::invalid_argument("Native Fog buffer requires a casting light and a unit basis.");
+    }
+  }
+  if (state.scene->native_fog_lights.size() >= (1u << 24)) {
+    throw std::invalid_argument("Too many native Fog lights.");
+  }
+  state.scene->native_fog_lights.push_back(light);
+}
+
+static vector<float> xml_native_haze_values(const xml_attribute attribute)
+{
+  vector<string> tokens;
+  string_split(tokens, attribute.value());
+  vector<float> values;
+  values.reserve(tokens.size());
+  for (const string &token : tokens) {
+    const char *start = token.c_str();
+    char *end = nullptr;
+    const float value = std::strtof(start, &end);
+    if (end == start || *end != '\0' || !std::isfinite(value)) {
+      throw std::invalid_argument("Native Haze values must be finite.");
+    }
+    values.push_back(value);
+  }
+  return values;
+}
+
+static array<float> xml_read_native_haze(const xml_node node)
+{
+  const vector<float> heights = xml_native_haze_values(node.attribute("native_haze_heights"));
+  const vector<float> densities = xml_native_haze_values(node.attribute("native_haze_densities"));
+  const vector<float> colors = xml_native_haze_values(node.attribute("native_haze_colors"));
+  const vector<float> plane = xml_native_haze_values(node.attribute("native_haze_height_plane"));
+  /* CompleteVolumeSpan permits up to 100000 segments in a single native span. */
+  const size_t num_knots = heights.size();
+  if (num_knots < 3 || num_knots > 100001 || densities.size() != num_knots ||
+      colors.size() != num_knots * 3 || plane.size() != NATIVE_HAZE_PLANE_SIZE)
+  {
+    throw std::invalid_argument("Native Haze requires a height plane and matching layer knots.");
+  }
+  if (std::abs(std::hypot(plane[0], plane[1], plane[2]) - 1.0f) > 1.0e-5f) {
+    throw std::invalid_argument("Native Haze requires a unit height axis.");
+  }
+  if (densities.front() != 0.0f || densities.back() != 0.0f) {
+    throw std::invalid_argument("Native Haze outer densities must be zero.");
+  }
+
+  array<float> packed(NATIVE_HAZE_PLANE_SIZE + num_knots * NATIVE_HAZE_KNOT_SIZE);
+  std::copy(plane.begin(), plane.end(), packed.begin());
+  for (size_t i = 0; i < num_knots; ++i) {
+    if ((i != 0 && (!(heights[i] > heights[i - 1]) ||
+                    !std::isfinite(heights[i] - heights[i - 1]))) ||
+        densities[i] < 0.0f || densities[i] > 0.5f)
+    {
+      throw std::invalid_argument("Native Haze requires increasing heights and densities in [0, .5].");
+    }
+    const size_t offset = NATIVE_HAZE_PLANE_SIZE + i * NATIVE_HAZE_KNOT_SIZE;
+    packed[offset] = heights[i];
+    packed[offset + 1] = densities[i];
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const float value = colors[i * 3 + channel];
+      if (value < 0.0f || value > 1.0f) {
+        throw std::invalid_argument("Native Haze color channels must be in [0, 1].");
+      }
+      packed[offset + 2 + channel] = value;
+    }
+  }
+  return packed;
+}
+
+static bool xml_has_native_haze(const xml_node node)
+{
+  return node.attribute("native_haze_heights") || node.attribute("native_haze_densities") ||
+         node.attribute("native_haze_colors") || node.attribute("native_haze_height_plane");
+}
+
+static float xml_native_global_depth(const xml_attribute attr, const float fallback)
+{
+  if (!attr) {
+    return fallback;
+  }
+  const char *start = attr.value();
+  char *end = nullptr;
+  const float value = std::strtof(start, &end);
+  if (end == start || *end != '\0' || !std::isfinite(value) || value < 0.0f) {
+    throw std::invalid_argument("Native global Fog depths must be finite and nonnegative.");
+  }
+  return value;
+}
+
+static void xml_read_native_global_volume(XMLReadState &state, const xml_node node)
+{
+  if (!string_iequals(node.parent().name(), "cycles") || node.first_child() ||
+      node.attribute("native_fog_surface_stack") || node.attribute("native_haze"))
+  {
+    throw std::invalid_argument("Native global volumes require a top-level descriptor without a boundary.");
+  }
+  const auto density = node.attribute("native_fog_density");
+  const auto ambient = node.attribute("native_fog_ambient");
+  const auto direct = node.attribute("native_fog_direct");
+  const auto positional = node.attribute("native_fog_positional_tint");
+  const auto sampled = node.attribute("native_fog_sampled");
+  const auto cast_shadows = node.attribute("native_fog_cast_shadows");
+  const string mode = node.attribute("native_fog_logarithmic").value();
+  const string shadows = cast_shadows.value();
+  vector<string> channels;
+  string_split(channels, node.attribute("native_fog_color").value());
+  if (!density || channels.size() != 3 ||
+      (mode != "true" && mode != "false" && mode != "1" && mode != "0"))
+  {
+    throw std::invalid_argument("Native global Fog requires density, RGB color, and logarithmic mode.");
+  }
+  if (cast_shadows && shadows != "true" && shadows != "false" && shadows != "1" && shadows != "0") {
+    throw std::invalid_argument("Native global volume cast-shadows mode must be a boolean.");
+  }
+
+  Scene::NativeGlobalVolume entry = {};
+  KernelNativeGlobalVolume &volume = entry.volume;
+  volume.min_depth = xml_native_global_depth(node.attribute("native_fog_min_depth"), 0.0f);
+  volume.max_depth = xml_native_global_depth(node.attribute("native_fog_max_depth"), FLT_MAX);
+  if (volume.max_depth < volume.min_depth) {
+    throw std::invalid_argument("Native global Fog maximum depth must be at least the minimum depth.");
+  }
+  volume.native_fog_flags = (mode == "true" || mode == "1" ? NATIVE_FOG_LOGARITHMIC : 0) |
+                            (!cast_shadows || shadows == "true" || shadows == "1" ?
+                                 NATIVE_VOLUME_CAST_SHADOWS : 0);
+  if (sampled && xml_read_native_fog_bool(sampled)) {
+    volume.native_fog_flags |= NATIVE_FOG_SAMPLED;
+  }
+  const float amount = xml_native_fog_float(density.value(), true);
+  const float3 rgb = make_float3(xml_native_fog_float(channels[0], false),
+                                 xml_native_fog_float(channels[1], false),
+                                 xml_native_fog_float(channels[2], false));
+  if (xml_has_native_haze(node)) {
+    if (ambient) {
+      throw std::invalid_argument("Native Fog ambient is unavailable on Haze.");
+    }
+    if (direct || positional || sampled) {
+      throw std::invalid_argument("Native Fog direct reflection is unavailable on Haze.");
+    }
+    if (amount != 0.0f || rgb.x != 1.0f || rgb.y != 1.0f || rgb.z != 1.0f) {
+      throw std::invalid_argument("Native global Haze requires neutral Fog parameters.");
+    }
+    volume.native_fog_flags |= NATIVE_VOLUME_HAZE;
+    entry.haze = xml_read_native_haze(node);
+  }
+  else {
+    volume.native_fog.density = amount;
+    volume.native_fog.color = rgb;
+    entry.fog_ambient = xml_read_native_fog_reflection(ambient, false);
+    entry.fog_direct = xml_read_native_fog_reflection(direct, true);
+    entry.fog_positional_tint = xml_read_native_fog_reflection(positional, true);
+  }
+  state.scene->native_global_volumes.push_back(std::move(entry));
+}
+
 static void xml_read_object(XMLReadState &state, const xml_node node)
 {
   Scene *scene = state.scene;
@@ -783,6 +1328,83 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
   object->set_geometry(mesh);
   object->set_tfm(state.tfm);
 
+  if (const auto two_sided = node.attribute("native_shadow_two_sided")) {
+    const string value = two_sided.value();
+    if (value != "true" && value != "false") {
+      throw std::invalid_argument("Native shadow sidedness must be true or false.");
+    }
+    object->set_native_shadow_two_sided(value == "true" ? 1 : 0);
+  }
+  if (const auto transmission = node.attribute("native_surface_transmission")) {
+    const char *start = transmission.value();
+    char *end = nullptr;
+    const float value = std::strtof(start, &end);
+    if (end == start || *end != '\0' || !std::isfinite(value) || value < 0.0f || value > 1.0f) {
+      throw std::invalid_argument("Native surface transmission must be in [0, 1].");
+    }
+    object->set_native_surface_transmission(value);
+  }
+
+  const auto density = node.attribute("native_fog_density");
+  const auto color = node.attribute("native_fog_color");
+  const auto ambient = node.attribute("native_fog_ambient");
+  const auto direct = node.attribute("native_fog_direct");
+  const auto positional = node.attribute("native_fog_positional_tint");
+  const auto sampled = node.attribute("native_fog_sampled");
+  const auto logarithmic = node.attribute("native_fog_logarithmic");
+  const auto surface_stack = node.attribute("native_fog_surface_stack");
+  const bool haze = xml_has_native_haze(node);
+  if (node.attribute("native_haze")) {
+    throw std::invalid_argument("Native Haze requires validated XML layer attributes.");
+  }
+  if (density || color || ambient || direct || positional || sampled || logarithmic ||
+      surface_stack || haze)
+  {
+    vector<string> channels;
+    string_split(channels, color.value());
+    const string mode = logarithmic.value();
+    if (!density || channels.size() != 3 ||
+        (mode != "true" && mode != "false" && mode != "1" && mode != "0"))
+    {
+      throw std::invalid_argument("Native Fog requires density, RGB color, and logarithmic mode.");
+    }
+    const string stack_mode = surface_stack.value();
+    if (surface_stack && stack_mode != "true" && stack_mode != "false" && stack_mode != "1" &&
+        stack_mode != "0")
+    {
+      throw std::invalid_argument("Native Fog surface-stack mode must be a boolean.");
+    }
+    const float amount = xml_native_fog_float(density.value(), true);
+    const float3 rgb = make_float3(xml_native_fog_float(channels[0], false),
+                                   xml_native_fog_float(channels[1], false),
+                                   xml_native_fog_float(channels[2], false));
+    xml_read_node(state, object, node);
+    object->set_native_fog_density(amount);
+    object->set_native_fog_color(rgb);
+    object->set_native_fog_sampled(sampled && xml_read_native_fog_bool(sampled));
+    object->set_native_fog_logarithmic(mode == "true" || mode == "1");
+    object->set_native_fog_surface_stack(!surface_stack || stack_mode == "true" ||
+                                        stack_mode == "1");
+    if (haze) {
+      if (ambient) {
+        throw std::invalid_argument("Native Fog ambient is unavailable on Haze.");
+      }
+      if (direct || positional || sampled) {
+        throw std::invalid_argument("Native Fog direct reflection is unavailable on Haze.");
+      }
+      if (amount != 0.0f || rgb.x != 1.0f || rgb.y != 1.0f || rgb.z != 1.0f) {
+        throw std::invalid_argument("Native Haze requires a neutral native volume boundary.");
+      }
+      array<float> packed = xml_read_native_haze(node);
+      object->set_native_haze(packed);
+    }
+    else {
+      object->set_native_fog_ambient(xml_read_native_fog_reflection(ambient, false));
+      object->set_native_fog_direct(xml_read_native_fog_reflection(direct, true));
+      object->set_native_fog_positional_tint(xml_read_native_fog_reflection(positional, true));
+    }
+    return;
+  }
   xml_read_node(state, object, node);
 }
 
@@ -798,6 +1420,15 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
     }
     else if (string_iequals(node.name(), "integrator")) {
       xml_read_node(state, state.scene->integrator, node);
+      if (const auto limit = node.attribute("native_surface_recursion_limit")) {
+        const char *start = limit.value();
+        char *end = nullptr;
+        const long value = std::strtol(start, &end, 10);
+        if (end == start || *end != '\0' || value < 0 || value > 255) {
+          throw std::invalid_argument("Native surface recursion limit must be an integer in [0, 255].");
+        }
+        state.scene->integrator->set_native_surface_recursion_limit(static_cast<int>(value));
+      }
     }
     else if (string_iequals(node.name(), "camera")) {
       xml_read_camera(state, node);
@@ -807,6 +1438,15 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
     }
     else if (string_iequals(node.name(), "background")) {
       xml_read_background(state, node);
+    }
+    else if (string_iequals(node.name(), "native_global_volume")) {
+      xml_read_native_global_volume(state, node);
+    }
+    else if (string_iequals(node.name(), "native_fog_sampling")) {
+      xml_read_native_fog_sampling(state, node);
+    }
+    else if (string_iequals(node.name(), "native_fog_light")) {
+      xml_read_native_fog_light(state, node);
     }
     else if (string_iequals(node.name(), "mesh")) {
       xml_read_mesh(state, node);
@@ -871,9 +1511,233 @@ static void xml_read_include(XMLReadState &state, const string &src)
 
 /* File */
 
-void xml_read_file(Scene *scene, const char *filepath)
+static bool xml_native_fog_surface_supported(const Shader *shader,
+                                             const bool allow_straight_transmission,
+                                             const bool native_fog_transparent_film)
 {
-  XMLReadState state;
+  const ShaderInput *surface_input = shader->graph->output()->input("Surface");
+  ShaderOutput *surface = surface_input->link;
+  if (surface == nullptr) {
+    return true;
+  }
+
+  ShaderNodeSet visited;
+  ShaderOutput *transparent = nullptr;
+  vector<ShaderNode *> pending{surface->parent};
+  while (!pending.empty()) {
+    ShaderNode *node = pending.back();
+    pending.pop_back();
+    if (!visited.insert(node).second) {
+      continue;
+    }
+    if ((node->has_surface_transparent() &&
+         !(allow_straight_transmission && node->type == TransparentBsdfNode::get_node_type())) ||
+        node->type == GlassBsdfNode::get_node_type() ||
+        node->type == RefractionBsdfNode::get_node_type() ||
+        node->type == HoldoutNode::get_node_type())
+    {
+      return false;
+    }
+    if (native_fog_transparent_film && node->type == TransparentBsdfNode::get_node_type()) {
+      const auto *bsdf = static_cast<const TransparentBsdfNode *>(node);
+      if (transparent || node->input("Color")->link || node->input("SurfaceMixWeight")->link ||
+          bsdf->get_surface_mix_weight() != 0.0f)
+      {
+        return false;
+      }
+      const float3 color = bsdf->get_color();
+      if (!std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z) ||
+          color.x < 0.0f || color.y < 0.0f || color.z < 0.0f)
+      {
+        return false;
+      }
+      /* The reference renderer may lower the 0.03 surface threshold according to scene lighting.
+       * Only black or a tint above the maximum gives an unambiguous camera decision. */
+      const float threshold = 0.03f;
+      if ((color.x != 0.0f || color.y != 0.0f || color.z != 0.0f) &&
+          !(color.x > threshold * 0.50f || color.y > threshold * 0.325f || color.z > threshold))
+      {
+        return false;
+      }
+      transparent = node->output("BSDF");
+    }
+    if (node->type == PrincipledBsdfNode::get_node_type()) {
+      const auto *principled = static_cast<const PrincipledBsdfNode *>(node);
+      if (node->input("Transmission Weight")->link != nullptr ||
+          principled->get_transmission_weight() != 0.0f)
+      {
+        return false;
+      }
+    }
+    for (const ShaderInput *input : node->inputs) {
+      if (input->type() == SocketType::CLOSURE && input->link != nullptr) {
+        pending.push_back(input->link->parent);
+      }
+    }
+  }
+  /* The scalar describes one unweighted transparent contribution. Allow opaque closures in
+   * parallel through Add Closure, but disallow mixing or adding a shared branch twice. */
+  while (transparent && transparent != surface) {
+    const ShaderInput *consumer = nullptr;
+    for (const ShaderInput *link : transparent->links) {
+      if (link == surface_input || visited.contains(link->parent)) {
+        if (consumer) {
+          return false;
+        }
+        consumer = link;
+      }
+    }
+    if (!consumer || consumer->parent->type != AddClosureNode::get_node_type()) {
+      return false;
+    }
+    transparent = consumer->parent->output("Closure");
+  }
+  return true;
+}
+
+static void xml_validate_native_fog_scene(const Scene *scene,
+                                          const bool native_fog_transparent_film,
+                                          const bool has_field_input)
+{
+  const bool global = !scene->native_global_volumes.empty();
+  const Object *fog = nullptr;
+  for (const Object *object : scene->objects) {
+    if (object->get_native_fog_density() >= 0.0f) {
+      if (fog != nullptr) {
+        throw std::invalid_argument("Native Fog currently supports one bounded Fog object per scene.");
+      }
+      fog = object;
+    }
+  }
+  const bool sampled = (fog && fog->get_native_fog_sampled()) ||
+                       std::any_of(scene->native_global_volumes.begin(),
+                                   scene->native_global_volumes.end(),
+                                   [](const Scene::NativeGlobalVolume &volume) {
+                                     return volume.volume.native_fog_flags & NATIVE_FOG_SAMPLED;
+                                   });
+  if (sampled && scene->native_fog_sampling.max_steps == 0.0f) {
+    throw std::invalid_argument("Sampled native Fog requires sampling settings.");
+  }
+  for (const Scene::NativeFogLight &light : scene->native_fog_lights) {
+    if (light.outer == -2.0f) {
+      const bool buffered = scene->native_fog_sampling.shadow_buffer_softness > 0.0f;
+      if (!sampled || !scene->native_fog_sampling.shadows ||
+          buffered != !is_zero(light.buffer_inward) ||
+          (buffered && (len_squared(light.buffer_inward - light.direction) > 1.0e-10f ||
+                        fabsf(dot(light.buffer_inward, light.buffer_upward)) > 1.0e-5f)))
+      {
+        throw std::invalid_argument("Native Fog suns require sampled shadows and a matching buffer basis.");
+      }
+    }
+  }
+  if (fog && global && fog->get_native_fog_surface_stack()) {
+    throw std::invalid_argument("Native mixed volumes require the refraction-off boundary mode.");
+  }
+  if (!fog && !global) {
+    if (native_fog_transparent_film) {
+      throw std::invalid_argument("Native Fog transparent film requires a native Fog object.");
+    }
+    return;
+  }
+
+  if (scene->params.shadingsystem != SHADINGSYSTEM_SVM) {
+    throw std::invalid_argument("Native Fog requires the SVM shading system.");
+  }
+  if (scene->background->get_transparent_glass()) {
+    throw std::invalid_argument("Native Fog does not support transparent glass film.");
+  }
+  if (scene->background->get_transparent() != native_fog_transparent_film) {
+    throw std::invalid_argument(
+        "Native Fog transparent film requires both transparent and native_fog_transparent_film.");
+  }
+  if (native_fog_transparent_film && !has_field_input) {
+    throw std::invalid_argument("Native Fog transparent film requires --field-input.");
+  }
+  if (native_fog_transparent_film &&
+      (!scene->integrator->get_use_pixel_jitter() ||
+       !scene->integrator->get_use_custom_pixel_jitter_sample() ||
+       scene->integrator->get_custom_pixel_jitter_sample().size() != 2))
+  {
+    throw std::invalid_argument("Native Fog transparent film requires a fixed raster sample.");
+  }
+  if (scene->camera->get_aperturesize() > 0.0f) {
+    throw std::invalid_argument("Native Fog does not support depth of field.");
+  }
+  const Geometry *boundary = nullptr;
+  if (fog) {
+    const uint visibility = fog->get_visibility() & PATH_RAY_VISIBILITY_ALL;
+    if (visibility != PATH_RAY_VISIBILITY_ALL &&
+        visibility != (PATH_RAY_VISIBILITY_ALL & ~PATH_RAY_VISIBILITY_SHADOW))
+    {
+      throw std::invalid_argument("Native Fog requires full forward visibility and paired shadow visibility.");
+    }
+    boundary = fog->get_geometry();
+    if (boundary == nullptr || !boundary->is_mesh() || boundary->get_used_shaders().size() != 1 ||
+        !fog->get_motion().empty())
+    {
+      throw std::invalid_argument("Native Fog requires one stationary closed boundary mesh.");
+    }
+  }
+  const bool global_shadows = std::any_of(
+      scene->native_global_volumes.begin(),
+      scene->native_global_volumes.end(),
+      [](const Scene::NativeGlobalVolume &volume) {
+        return volume.volume.native_fog_flags & NATIVE_VOLUME_CAST_SHADOWS;
+      });
+
+  if (scene->default_background->has_volume_connected) {
+    throw std::invalid_argument("Native Fog cannot be mixed with a world volume.");
+  }
+  for (const Object *object : scene->objects) {
+    if (object->get_use_holdout() || object->get_is_shadow_catcher()) {
+      throw std::invalid_argument("Native Fog cannot be mixed with holdouts or shadow catchers.");
+    }
+    const Geometry *geometry = object->get_geometry();
+    if (geometry == boundary) {
+      continue;
+    }
+    if (geometry->is_light()) {
+      const Light *light = static_cast<const Light *>(geometry);
+      if (global_shadows && light->get_is_enabled() && light->get_cast_shadow() &&
+          light->get_light_type() == LIGHT_SUN &&
+          !static_cast<const SunLight *>(light)->get_has_native_shadow_origin())
+      {
+        throw std::invalid_argument("Shadow-casting suns in native global volumes require a native shadow origin.");
+      }
+      if (light->get_is_enabled() &&
+          ((light->get_use_mis() && light->is_traceable()) || light->is_portal_light() ||
+           light->get_use_caustics()))
+      {
+        throw std::invalid_argument(
+            "Native Fog does not support forward-visible finite lights, portals, or caustic lights.");
+      }
+    }
+    for (const Node *node : geometry->get_used_shaders()) {
+      const Shader *shader = static_cast<const Shader *>(node);
+      if (shader->has_volume_connected) {
+        throw std::invalid_argument("Native Fog cannot be mixed with other volume shaders.");
+      }
+      const bool allow_straight_transmission = object->get_native_shadow_two_sided() >= 0 &&
+                                               (native_fog_transparent_film ?
+                                                    object->get_native_surface_transmission() >= 0.0f :
+                                                    global);
+      if ((native_fog_transparent_film || global) && !geometry->is_light() &&
+          !xml_native_fog_surface_supported(
+              shader, allow_straight_transmission, native_fog_transparent_film))
+      {
+        throw std::invalid_argument(
+            global && !native_fog_transparent_film ?
+                "Native global volume rendering requires opaque or sided straight-transmission shaders." :
+                "Native Fog transparent film requires opaque or sided constant straight-transmission shaders with an explicit scalar.");
+      }
+    }
+  }
+}
+
+bool xml_read_file(Scene *scene, const char *filepath, const bool has_field_input)
+{
+  bool native_fog_transparent_film = false;
+  XMLReadState state(native_fog_transparent_film);
 
   state.scene = scene;
   state.tfm = transform_identity();
@@ -883,8 +1747,15 @@ void xml_read_file(Scene *scene, const char *filepath)
   state.base = path_dirname(filepath);
 
   xml_read_include(state, path_filename(filepath));
+  if (scene->integrator->get_native_surface_recursion_limit() >= 0 &&
+      scene->params.shadingsystem != SHADINGSYSTEM_SVM)
+  {
+    throw std::invalid_argument("Native surface recursion limits require the SVM shading system.");
+  }
+  xml_validate_native_fog_scene(scene, native_fog_transparent_film, has_field_input);
 
   scene->params.bvh_type = BVH_TYPE_STATIC;
+  return native_fog_transparent_film;
 }
 
 CCL_NAMESPACE_END

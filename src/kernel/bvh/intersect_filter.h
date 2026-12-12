@@ -201,8 +201,10 @@ ccl_device_forceinline bool bvh_shadow_all_anyhit_filter(
   }
 #  endif
 
-  /* Only count transparent bounces, volume bounds bounces are counted when shading. */
-  payload.num_transparent_hits += !(shader_flags & SD_HAS_ONLY_VOLUME);
+  /* Native shadow recursion also counts volume boundaries. The stock path tracks them
+   * separately when shading. */
+  payload.num_transparent_hits += kernel_data.integrator.native_surface_recursion_limit >= 0 ||
+                                  !(shader_flags & SD_HAS_ONLY_VOLUME);
   if (payload.num_transparent_hits > payload.max_transparent_hits) {
     /* The maximum number of intersections has been reached, consider that all light has been
      * blocked. */

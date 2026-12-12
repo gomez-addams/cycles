@@ -54,6 +54,11 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
   isect->prim = PRIM_NONE;
   isect->object = OBJECT_NONE;
 
+  /* An all-object probe needs the nearest surface, including opaque-only casters.
+   * Only a shadow occlusion query may stop at the first primitive. */
+  const bool opaque_shadow = (visibility & PATH_RAY_VISIBILITY_SHADOW_OPAQUE) != 0 &&
+                             visibility != PATH_RAY_VISIBILITY_OBJECT_ALL;
+
   /* traversal loop */
   do {
     do {
@@ -150,7 +155,7 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
                                        prim_addr))
                 {
                   /* shadow ray early termination */
-                  if (visibility & PATH_RAY_VISIBILITY_SHADOW_OPAQUE) {
+                  if (opaque_shadow) {
                     return true;
                   }
                 }
@@ -171,7 +176,7 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
                                               prim_addr))
                 {
                   /* shadow ray early termination */
-                  if (visibility & PATH_RAY_VISIBILITY_SHADOW_OPAQUE)
+                  if (opaque_shadow)
                     return true;
                 }
                 break;
@@ -196,7 +201,7 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
                     kg, isect, P, dir, tmin, isect->t, prim_object, prim, ray->time, curve_type);
                 if (hit) {
                   /* shadow ray early termination */
-                  if (visibility & PATH_RAY_VISIBILITY_SHADOW_OPAQUE)
+                  if (opaque_shadow)
                     return true;
                 }
                 break;
@@ -218,7 +223,7 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
                     kg, isect, P, dir, tmin, isect->t, prim_object, prim, ray->time, point_type);
                 if (hit) {
                   /* shadow ray early termination */
-                  if (visibility & PATH_RAY_VISIBILITY_SHADOW_OPAQUE)
+                  if (opaque_shadow)
                     return true;
                 }
                 break;
@@ -239,7 +244,7 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
                     kg, isect, P, dir, tmin, isect->t, prim_object, prim, ray->time, point_type);
                 if (hit) {
                   /* shadow ray early termination */
-                  if (visibility & PATH_RAY_VISIBILITY_SHADOW_OPAQUE)
+                  if (opaque_shadow)
                     return true;
                 }
                 break;

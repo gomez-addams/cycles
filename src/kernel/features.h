@@ -85,6 +85,18 @@ CCL_NAMESPACE_BEGIN
 /* Gaussian splats. */
 #define KERNEL_FEATURE_GSPLATS (1ULL << 32ULL)
 
+/* Native Fog segment transfer. */
+#define KERNEL_FEATURE_NATIVE_FOG (1ULL << 33ULL)
+/* Independent scalar transmission and straight background color for native Fog film. */
+#define KERNEL_FEATURE_NATIVE_FOG_FILM (1ULL << 34ULL)
+/* Ordered native environment volume shaders. */
+#define KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME (1ULL << 35ULL)
+/* Native volume-light sampling and hard shadow rays. */
+#define KERNEL_FEATURE_NATIVE_FOG_SAMPLED (1ULL << 36ULL)
+/* Native volume shadow-buffer grid probes. */
+#define KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER (1ULL << 37ULL)
+#define KERNEL_FEATURE_NATIVE_BALANCED_SUNS (1ULL << 38ULL)
+
 /* Shader node feature mask, to specialize shader evaluation for kernels. */
 
 #define KERNEL_FEATURE_NODE_MASK_SURFACE_LIGHT \

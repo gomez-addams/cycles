@@ -80,6 +80,10 @@ class Camera : public Node {
   /* type */
   NODE_SOCKET_API(CameraType, camera_type)
   NODE_SOCKET_API(float, fov)
+  NODE_SOCKET_API(float2, native_pinhole_center)
+  NODE_SOCKET_API(float2, native_pinhole_raster_size)
+  NODE_SOCKET_API(float, native_pinhole_step)
+  NODE_SOCKET_API(float3, native_pinhole_forward)
 
   /* panorama */
   NODE_SOCKET_API(PanoramaType, panorama_type)

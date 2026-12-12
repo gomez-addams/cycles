@@ -102,8 +102,20 @@ ccl_device_inline ShaderEvalResult integrate_background(
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
   const bool is_transparent_background_ray = kernel_data.background.transparent &&
                                              (path_flag & PATH_RAY_TRANSPARENT_BACKGROUND);
+  const bool native_fog_film = kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_FILM;
 
-  if (is_transparent_background_ray) {
+  if (is_transparent_background_ray && native_fog_film) {
+    /* Native film keeps straight background RGB even at zero alpha. */
+    transparent = INTEGRATOR_STATE(state, path, native_fog_scalar_transmission);
+    if (!kernel_data.use_raw_camera_sample_field &&
+        (INTEGRATOR_STATE(state, path, transparent_bounce) > 0 ||
+         INTEGRATOR_STATE(state, path, volume_bounds_bounce) > 0))
+    {
+      transparent = min(transparent, 1.0f - 1.0f / 256.0f);
+    }
+    transparent *= INTEGRATOR_STATE(state, path, native_film_transmission_weight);
+  }
+  else if (is_transparent_background_ray) {
     transparent = average(INTEGRATOR_STATE(state, path, throughput));
 
 #ifdef __PASSES__
@@ -156,7 +168,8 @@ ccl_device_inline ShaderEvalResult integrate_background(
   }
 
   /* Write to render buffer. */
-  film_write_background(kg, state, L, transparent, is_transparent_background_ray, render_buffer);
+  film_write_background(
+      kg, state, L, transparent, is_transparent_background_ray && !native_fog_film, render_buffer);
   film_write_data_passes_background(kg, state, path_flag, render_buffer);
 
 #ifdef __DENOISING_FEATURES__
@@ -185,6 +198,9 @@ ccl_device_inline ShaderEvalResult integrate_sun_lights(
       continue;
     }
 
+    if (!light_link_glossy_path_match(kg, state, klight->object_id)) {
+      continue;
+    }
     /* Use visibility flag to skip lights. */
 #ifdef __PASSES__
     const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
@@ -251,6 +267,11 @@ ccl_device void integrator_shade_background(KernelGlobals kg,
                                             ccl_global float *ccl_restrict render_buffer)
 {
   PROFILING_INIT(kg, PROFILING_SHADE_LIGHT_SETUP);
+
+  if (path_state_native_raydiosity_probe_primary(kg, INTEGRATOR_STATE(state, path, flag))) {
+    integrator_path_terminate(kg, state, render_buffer, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
+    return;
+  }
 
   /* TODO: unify these in a single loop to only have a single shader evaluation call. */
   ShaderEvalResult result = integrate_sun_lights(kg, state, render_buffer);

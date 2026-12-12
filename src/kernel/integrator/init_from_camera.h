@@ -12,6 +12,7 @@
 #include "kernel/integrator/path_state.h"
 
 #include "kernel/integrator/state_util.h"
+#include "kernel/sample/native_raydiosity.h"
 #include "kernel/sample/pattern.h"
 
 CCL_NAMESPACE_BEGIN
@@ -51,6 +52,56 @@ ccl_device_inline Spectrum integrate_camera_sample(KernelGlobals kg,
   return camera_sample(kg, x, y, rand_filter, rand_time, rand_lens, ray, r_cache_miss);
 }
 
+/* Detached queries begin outside local media. Ordinary Fog intersections update the
+ * volume stack from there. */
+ccl_device_inline bool integrate_native_raydiosity_child(KernelGlobals kg,
+                                                         IntegratorState state,
+                                                         ccl_global float *render_buffer,
+                                                         const int x,
+                                                         const int y,
+                                                         const int sample)
+{
+  const int record = 4 * (x + y * int(kernel_data.cam.width));
+  const float4 origin = kernel_data_fetch(native_raydiosity_children, record);
+  const float4 shading = kernel_data_fetch(native_raydiosity_children, record + 1);
+  const float4 geometric = kernel_data_fetch(native_raydiosity_children, record + 2);
+  const float4 controls = kernel_data_fetch(native_raydiosity_children, record + 3);
+
+  /* The first native diffuse bounce uses QMC dimensions 2 and 3. */
+  const uint seed = __float_as_uint(controls.z);
+  const uint ordinal = __float_as_uint(controls.w);
+  const float2 rotation = native_raydiosity_qmc_rotation(seed, 2u);
+  const float3 normal = make_float3(shading);
+  const float3 direction = native_raydiosity_direction(
+      native_raydiosity_qmc_sample(rotation, ordinal), normal);
+  if (dot(direction, make_float3(geometric)) <= 0.0f) {
+    const int offset = kernel_data.film.pass_primary_hit_depth;
+    if (offset != PASS_UNUSED) {
+      ccl_global float *pixel = film_pass_pixel_render_buffer(kg, state, render_buffer);
+      film_overwrite_pass_float(pixel + offset, -1.0f);
+    }
+    return false;
+  }
+
+  const float2 cone = make_float2(controls.x, controls.y);
+  Ray ray ccl_optional_struct_init;
+  ray.P = make_float3(origin) + normal * shading.w;
+  ray.D = normalize(direction);
+  ray.tmin = shading.w;
+  ray.tmax = geometric.w - shading.w;
+  ray.time = origin.w;
+#ifdef __RAY_DIFFERENTIALS__
+  ray.dP = cone.y;
+  ray.dD = cone.x;
+#endif
+  integrator_state_write_ray(state, &ray);
+  /* The output slot can move when unfinished parents are regrouped for a new wave. */
+  const uint rng_pixel = hash_uint2(seed, ordinal) ^ kernel_data.integrator.seed;
+  path_state_init_integrator(kg, state, sample, rng_pixel, one_spectrum());
+  path_state_native_raydiosity_child(kg, state, 0, cone);
+  return true;
+}
+
 /* Return false to indicate that this pixel is finished.
  * Used by CPU implementation to not attempt to sample pixel for multiple samples once its known
  * that the pixel did converge. */
@@ -64,11 +115,15 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
 {
   PROFILING_INIT(kg, PROFILING_RAY_SETUP);
 
+  const bool uses_full_raster_index = kernel_data.use_camera_raster_offsets ||
+                                       kernel_data.use_camera_native_fog_cones;
   int x, y, sample;
 
   if (tile == nullptr) {
     /* Restart from miss. Reconstruct x, y, sample from state. */
-    const uint pixel_index = INTEGRATOR_STATE(state, path, render_pixel_index);
+    const uint pixel_index = uses_full_raster_index ?
+                                 INTEGRATOR_STATE(state, path, rng_pixel) :
+                                 INTEGRATOR_STATE(state, path, render_pixel_index);
     x = pixel_index % (int)kernel_data.cam.width;
     y = pixel_index / (int)kernel_data.cam.width;
     sample = INTEGRATOR_STATE(state, path, sample);
@@ -76,6 +131,12 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
   else {
     x = x_;
     y = y_;
+
+    if (kernel_data.use_camera_pixel_mask &&
+        !kernel_data_fetch(camera_pixel_mask, x + y * (int)kernel_data.cam.width))
+    {
+      return false;
+    }
 
     /* Initialize path state to give basic buffer access and allow early outputs. */
     path_state_init(state, tile, x, y);
@@ -89,6 +150,14 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
     sample = film_write_sample(kg, state, render_buffer, scheduled_sample, tile->sample_offset);
   }
 
+  if (kernel_data.native_raydiosity_probe_seed == -1) {
+    /* No camera ray or camera volume lookup is needed for exterior child queries. */
+    if (integrate_native_raydiosity_child(kg, state, render_buffer, x, y, sample)) {
+      integrator_path_init(state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
+    }
+    return true;
+  }
+
   /* Initialize random number seed for path. */
   const uint rng_pixel = path_rng_pixel_init(kg, sample, x, y);
 
@@ -100,6 +169,11 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
     if (tile != nullptr) {
       integrator_path_init(state, DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA);
       INTEGRATOR_STATE_WRITE(state, path, sample) = sample;
+      if (uses_full_raster_index) {
+        /* The render buffer index can be tile-local. Keep the full raster index
+         * until path initialization replaces it with the per-pixel RNG state. */
+        INTEGRATOR_STATE_WRITE(state, path, rng_pixel) = x + y * (int)kernel_data.cam.width;
+      }
     }
     integrator_path_cache_miss(state, DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA);
     return true;
@@ -115,10 +189,21 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
 
   /* Write camera ray to state. */
   integrator_state_write_ray(state, &ray);
+  path_state_init_integrator(kg, state, sample, rng_pixel, T);
+  if (kernel_data.use_camera_native_fog_cones &&
+      (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SAMPLED))
+  {
+    INTEGRATOR_STATE_WRITE(state, path, native_fog_cone) = kernel_data_fetch(
+        camera_native_fog_cones, x + y * (int)kernel_data.cam.width);
+    if (kernel_data.native_raydiosity_probe_seed != 0) {
+      /* The probe assigns one diffuse direction to each top-down output slot. */
+      const int top_down_y = int(kernel_data.cam.height) - 1 - y;
+      INTEGRATOR_STATE_WRITE(state, path, native_raydiosity_probe_sample) =
+          x + top_down_y * int(kernel_data.cam.width);
+    }
+  }
 
   if (tile == nullptr) {
-    /* Re-initialize path state for path integration. */
-    path_state_init_integrator(kg, state, sample, rng_pixel, T);
     integrator_path_next(state,
                          DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA,
                          kernel_data.cam.is_inside_volume ?
@@ -126,9 +211,6 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
                              DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
   }
   else {
-    /* Initialize path state for path integration. */
-    path_state_init_integrator(kg, state, sample, rng_pixel, T);
-
     /* Continue with intersect_closest kernel, optionally initializing volume
      * stack before that if the camera may be inside a volume. */
     if (kernel_data.cam.is_inside_volume) {

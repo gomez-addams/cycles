@@ -283,6 +283,8 @@ NODE_DEFINE(SunLight)
   NodeType *type = NodeType::add("sunlight", create, NodeType::NONE, Light::get_node_base_type());
 
   SOCKET_FLOAT(angle, "Angle", 0.0f);
+  SOCKET_POINT(native_shadow_origin, "Native Shadow Origin", zero_float3());
+  SOCKET_BOOLEAN(has_native_shadow_origin, "Has Native Shadow Origin", false);
 
   return type;
 }
@@ -316,6 +318,8 @@ void SunLight::copy_to_kernel(KernelLight *klight, const Scene *scene, const Obj
   klight->sun.eval_fac = normalize ? 1.0f / area(object->get_tfm()) : 1.0f;
   klight->sun.half_inv_sin_half_angle = (half_angle == 0.0f) ? 0.0f :
                                                                0.5f / sinf(0.5f * half_angle);
+  klight->sun.native_shadow_origin = native_shadow_origin;
+  klight->sun.has_native_shadow_origin = has_native_shadow_origin;
 
   Light::copy_to_kernel(klight, scene, object, shader_flags);
 }

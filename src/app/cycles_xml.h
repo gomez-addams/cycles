@@ -10,7 +10,8 @@ CCL_NAMESPACE_BEGIN
 
 class Scene;
 
-void xml_read_file(Scene *scene, const char *filepath);
+/* Returns whether the scene requires native Fog straight-color field output. */
+bool xml_read_file(Scene *scene, const char *filepath, bool has_field_input);
 
 /* macros for importing */
 #define RAD2DEGF(_rad) ((_rad) * (float)(180.0f / M_PI_F))

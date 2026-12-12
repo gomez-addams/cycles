@@ -98,7 +98,17 @@ ccl_device Spectrum camera_sample_perspective(KernelGlobals kg,
   }
 
   P = transform_point(&cameratoworld, P);
-  D = normalize(transform_direction(&cameratoworld, D));
+  const float4 native_pinhole = kernel_data.cam.native_pinhole;
+  const bool use_native_pinhole = native_pinhole.z > 0.0f;
+  float3 native_direction = zero_float3();
+  if (use_native_pinhole) {
+    const float3 offset = make_float3((raster.x - native_pinhole.x) * native_pinhole.z,
+                                      (raster.y - native_pinhole.y) * native_pinhole.z,
+                                      0.0f);
+    native_direction = make_float3(kernel_data.cam.native_pinhole_forward) +
+                       transform_direction(&cameratoworld, offset);
+  }
+  D = normalize(use_native_pinhole ? native_direction : transform_direction(&cameratoworld, D));
 
   const bool use_stereo = kernel_data.cam.interocular_offset != 0.0f;
   if (!use_stereo) {
@@ -107,8 +117,9 @@ ccl_device Spectrum camera_sample_perspective(KernelGlobals kg,
     ray->D = D;
 
 #ifdef __RAY_DIFFERENTIALS__
-    const float3 Dcenter = transform_direction(&cameratoworld, Pcamera);
-    const float3 Dcenter_normalized = normalize(Dcenter);
+    const float3 Dcenter = use_native_pinhole ? native_direction :
+                                              transform_direction(&cameratoworld, Pcamera);
+    const float3 Dcenter_normalized = use_native_pinhole ? D : normalize(Dcenter);
 
     /* TODO: can this be optimized to give compact differentials directly? */
     ray->dP = differential_zero_compact();
@@ -459,7 +470,10 @@ ccl_device_inline Spectrum camera_sample(KernelGlobals kg,
   float2 raster = make_float2(x, y);
 
   /* pixel filter */
-  if (kernel_data.integrator.pixel_jitter.x == FLT_MAX) {
+  if (kernel_data.use_camera_raster_offsets) {
+    raster += kernel_data_fetch(camera_raster_offsets, x + y * (int)kernel_data.cam.width);
+  }
+  else if (kernel_data.integrator.pixel_jitter.x == FLT_MAX) {
     const int filter_table_offset = kernel_data.tables.filter_table_offset;
     raster.x += lookup_table_read(kg, filter_uv.x, filter_table_offset, FILTER_TABLE_SIZE);
     raster.y += lookup_table_read(kg, filter_uv.y, filter_table_offset, FILTER_TABLE_SIZE);

@@ -9,6 +9,7 @@
 
 #include "kernel/film/write.h"
 
+#include "kernel/integrator/path_state.h"
 #include "kernel/integrator/state.h"
 
 #ifdef __KERNEL_GPU__
@@ -16,6 +17,21 @@
 #endif
 
 CCL_NAMESPACE_BEGIN
+
+ccl_device_forceinline void integrator_shadow_init_native_recursion(
+    KernelGlobals kg, ConstIntegratorState state, IntegratorShadowState shadow_state)
+{
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SAMPLED) {
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_fog_sample_status) =
+        NATIVE_FOG_SAMPLE_INACTIVE;
+  }
+  const int saved_limit = kernel_data.integrator.native_surface_recursion_limit;
+  if (saved_limit >= 0) {
+    const int limit = max(saved_limit, 32);
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_recursion_remaining) =
+        path_state_native_surface_recursion(state) < limit ? limit : 0;
+  }
+}
 
 /* Control Flow
  *
@@ -125,6 +141,7 @@ ccl_device_forceinline IntegratorShadowState integrator_shadow_path_init(
       &kernel_integrator_state.next_shadow_path_index[0], 1);
   atomic_fetch_and_add_uint32(&kernel_integrator_state.queue_counter->num_queued[next_kernel], 1);
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, queued_kernel) = next_kernel;
+  integrator_shadow_init_native_recursion(kg, state, shadow_state);
 #  if defined(__PATH_GUIDING__)
   if ((kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING)) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, path_segment) = nullptr;
@@ -266,6 +283,7 @@ integrator_shadow_path_init(ccl_attr_maybe_unused KernelGlobals kg,
 {
   IntegratorShadowState shadow_state = (is_ao) ? &state->ao : &state->shadow;
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, queued_kernel) = next_kernel;
+  integrator_shadow_init_native_recursion(kg, state, shadow_state);
 #  if defined(__PATH_GUIDING__)
   if ((kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING)) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, path_segment) = nullptr;

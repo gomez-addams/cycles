@@ -31,6 +31,23 @@ ccl_device_inline bool light_select_reached_max_bounces(KernelGlobals kg,
 
 /* Light linking. */
 
+/* The inherited set restricts distant lights in addition to the local receiver set.
+ * Rejected samples keep their original sampling PDF. */
+ccl_device_inline bool light_link_glossy_path_match(KernelGlobals kg,
+                                                   ConstIntegratorState state,
+                                                   const int emitter)
+{
+#ifdef __LIGHT_LINKING__
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_LINKING) && emitter != OBJECT_NONE) {
+    const int set = INTEGRATOR_STATE(state, path, glossy_path_light_set);
+    if (set >= 0) {
+      return (kernel_data_fetch(objects, emitter).light_set_membership & (uint64_t(1) << set)) != 0;
+    }
+  }
+#endif
+  return true;
+}
+
 ccl_device_inline int light_link_receiver_nee(KernelGlobals kg, const ccl_private ShaderData *sd)
 {
 #ifdef __LIGHT_LINKING__

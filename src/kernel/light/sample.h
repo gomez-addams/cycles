@@ -262,7 +262,8 @@ ccl_device_inline float3 shadow_ray_offset(KernelGlobals kg,
   return P;
 }
 
-ccl_device_inline void shadow_ray_setup(const ccl_private ShaderData *ccl_restrict sd,
+ccl_device_inline void shadow_ray_setup(KernelGlobals kg,
+                                        const ccl_private ShaderData *ccl_restrict sd,
                                         const ccl_private LightSample *ccl_restrict ls,
                                         const float3 P,
                                         ccl_private Ray *ray,
@@ -276,6 +277,16 @@ ccl_device_inline void shadow_ray_setup(const ccl_private ShaderData *ccl_restri
     /* Distant light. */
     ray->D = ls->D;
     ray->tmax = ls->t;
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) &&
+        ls->type == LIGHT_SUN)
+    {
+      const ccl_global KernelLight &light = kernel_data_fetch(lights, ls->prim);
+      if (light.sun.has_native_shadow_origin) {
+        const float3 displacement = float3(light.sun.native_shadow_origin) - sd->P;
+        const float scale = reduce_max(fabs(displacement));
+        ray->tmax = scale > 0.0f ? scale * len(displacement / scale) : 0.0f;
+      }
+    }
   }
   else {
     /* Other lights, avoid self-intersection. */
@@ -309,17 +320,18 @@ ccl_device_inline void light_sample_to_surface_shadow_ray(
 {
   bool skip_self = true;
   const float3 P = shadow_ray_offset(kg, sd, ls->D, &skip_self);
-  shadow_ray_setup(sd, ls, P, ray, skip_self);
+  shadow_ray_setup(kg, sd, ls, P, ray, skip_self);
 }
 
 /* Create shadow ray towards light sample. */
 ccl_device_inline void light_sample_to_volume_shadow_ray(
+    KernelGlobals kg,
     const ccl_private ShaderData *ccl_restrict sd,
     const ccl_private LightSample *ccl_restrict ls,
     const float3 P,
     ccl_private Ray *ray)
 {
-  shadow_ray_setup(sd, ls, P, ray, false);
+  shadow_ray_setup(kg, sd, ls, P, ray, false);
 }
 
 /* Multiple importance sampling weights. */

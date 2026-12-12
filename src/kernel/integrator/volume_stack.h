@@ -31,6 +31,353 @@ ccl_device_forceinline VolumeStack volume_stack_read(const IntegratorGenericStat
 #  endif
 }
 
+struct NativeFogTransmission {
+  Spectrum color;
+  float scalar;
+};
+
+ccl_device_inline void native_haze_knot(KernelGlobals kg,
+                                       const uint offset,
+                                       ccl_private float *height,
+                                       ccl_private float *density,
+                                       ccl_private float3 *color)
+{
+  *height = kernel_data_fetch(native_volume_data, offset);
+  *density = kernel_data_fetch(native_volume_data, offset + 1);
+  *color = make_float3(kernel_data_fetch(native_volume_data, offset + 2),
+                       kernel_data_fetch(native_volume_data, offset + 3),
+                       kernel_data_fetch(native_volume_data, offset + 4));
+}
+
+ccl_device_inline NativeFogTransmission native_haze_transmission(
+    KernelGlobals kg,
+    const uint offset,
+    const uint num_knots,
+    const ccl_private Ray *ray,
+    const float start,
+    const float span)
+{
+  NativeFogTransmission transmission = {one_spectrum(), 1.0f};
+  /* DoShadeVolume and DoTransmitLight skip near-zero spans. */
+  if (span <= 1.0e-5f) {
+    return transmission;
+  }
+  const float3 axis = make_float3(kernel_data_fetch(native_volume_data, offset),
+                                  kernel_data_fetch(native_volume_data, offset + 1),
+                                  kernel_data_fetch(native_volume_data, offset + 2));
+  const float offset_height = kernel_data_fetch(native_volume_data, offset + 3);
+  const float origin_height = dot(axis, ray->P) + offset_height;
+  const float height_per_distance = dot(axis, ray->D);
+  const float near_height = origin_height + height_per_distance * start;
+  const float far_height = near_height + height_per_distance * span;
+  const float low = min(near_height, far_height);
+  const float high = max(near_height, far_height);
+
+  uint knot = offset + NATIVE_HAZE_PLANE_SIZE;
+  float left_height, left_density;
+  float3 left_color;
+  native_haze_knot(kg, knot, &left_height, &left_density, &left_color);
+  for (uint i = 1; i < num_knots && left_height <= high; i++) {
+    knot += NATIVE_HAZE_KNOT_SIZE;
+    float right_height, right_density;
+    float3 right_color;
+    native_haze_knot(kg, knot, &right_height, &right_density, &right_color);
+    const float segment_low = max(left_height, low);
+    const float segment_high = min(right_height, high);
+    if (segment_low < segment_high || (low == high && high < right_height)) {
+      const float height = right_height - left_height;
+      const float u = (segment_low - left_height) / height;
+      const float v = (segment_high - left_height) / height;
+      const float density_near = mix(left_density, right_density, u);
+      const float density_far = mix(left_density, right_density, v);
+      const float density_sum = density_near + density_far;
+      if (density_sum > 1.0e-10f) {
+        const float segment_length = (low == high) ?
+                                         span :
+                                         span * ((segment_high - segment_low) / (high - low));
+        /* HazeSegment uses the endpoint density product and subtracts opacity from scalar
+         * transmission for each subspan, while the RGB factors multiply. */
+        const float opacity = saturatef(0.5f * density_near * density_far * segment_length);
+        if (opacity > 0.0f) {
+          const float3 color_near = mix(left_color, right_color, u);
+          const float3 color_far = mix(left_color, right_color, v);
+          const float3 color = (density_near * color_near + density_far * color_far) /
+                               density_sum;
+          transmission.color *= rgb_to_spectrum(
+              make_float3(powf(color.x, opacity), powf(color.y, opacity), powf(color.z, opacity)));
+          transmission.scalar = max(0.0f, transmission.scalar - opacity);
+        }
+      }
+    }
+    left_height = right_height;
+    left_density = right_density;
+    left_color = right_color;
+  }
+  return transmission;
+}
+
+ccl_device_inline NativeFogTransmission native_fog_span_transmission(
+    const float density, const float3 color, const uint flags, const float span)
+{
+  const NativeFogTransmission identity = {one_spectrum(), 1.0f};
+  if (span <= 0.0f || density <= 0.0f) {
+    return identity;
+  }
+  float opacity;
+  if (density <= 1.0f) {
+    opacity = saturatef(0.007f * sqr(density) * span);
+  }
+  else {
+    /* Keep the native intermediate values when device fast math would otherwise
+     * reassociate the expression and overflow the unscaled square. */
+    volatile float scaled_density = density * 0.01f;
+    scaled_density = scaled_density * density;
+    opacity = saturatef((scaled_density * span) * 0.7f);
+  }
+  if (opacity == 0.0f) {
+    return identity;
+  }
+  const float3 factor = (flags & NATIVE_FOG_LOGARITHMIC) ?
+                            make_float3(powf(color.x, opacity),
+                                        powf(color.y, opacity),
+                                        powf(color.z, opacity)) :
+                            mix(one_float3(), color, opacity);
+  return {rgb_to_spectrum(factor), 1.0f - opacity};
+}
+
+ccl_device_inline float3 native_fog_reflection_rgb(KernelGlobals kg, const uint offset)
+{
+  return make_float3(kernel_data_fetch(native_volume_data, offset),
+                     kernel_data_fetch(native_volume_data, offset + 1),
+                     kernel_data_fetch(native_volume_data, offset + 2));
+}
+
+ccl_device_inline float3 native_fog_light_illumination(KernelGlobals kg,
+                                                        const uint offset,
+                                                        const float3 point,
+                                                        ccl_private float3 *to_light,
+                                                        ccl_private float *distance)
+{
+  *to_light = native_fog_reflection_rgb(kg, offset + NATIVE_FOG_LIGHT_POSITION) -
+                          point;
+  const float outer = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_OUTER);
+  if (outer == -2.0f) {
+    /* Native directional lights use the model origin only for the finite
+     * limit. Parallel shadow rays retain the authored direction. */
+    const float scale = reduce_max(fabs(*to_light));
+    *distance = scale > 0.0f ? scale * len(*to_light / scale) : 0.0f;
+    *to_light = native_fog_reflection_rgb(kg, offset + NATIVE_FOG_LIGHT_DIRECTION) * *distance;
+    return native_fog_reflection_rgb(kg, offset + NATIVE_FOG_LIGHT_COLOR) *
+           kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_INTENSITY);
+  }
+  *distance = len(*to_light);
+  if (!(*distance > 0.0f)) {
+    return zero_float3();
+  }
+
+  const float attenuation = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_ATTENUATION);
+  const float free_distance = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_FREE_DISTANCE);
+  const bool linear = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_LINEAR) != 0.0f;
+  const float excess = *distance - free_distance;
+  const float falloff = linear ? excess : sqr(excess);
+  float factor;
+  if (outer < 0.0f) {
+    factor = attenuation >= 0.0f ? attenuation : 1.0f;
+    if (attenuation >= 0.0f && excess > 0.0f) {
+      factor /= falloff;
+    }
+  }
+  else {
+    const float3 direction = native_fog_reflection_rgb(kg, offset + NATIVE_FOG_LIGHT_DIRECTION);
+    factor = dot(-direction, *to_light) / *distance;
+    if (factor < cosf(outer)) {
+      return zero_float3();
+    }
+    const float inner = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_INNER);
+    if (factor < cosf(inner)) {
+      const float angle = acosf(clamp(factor, -1.0f, 1.0f));
+      factor *= 0.5f * (1.0f + cosf(M_PI_F * (angle - inner) / (outer - inner)));
+    }
+    if (attenuation >= 0.0f && excess > 0.0f && attenuation < falloff) {
+      factor *= attenuation / falloff;
+    }
+  }
+
+  float intensity = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_INTENSITY);
+  if (factor < 1.0f) {
+    intensity *= factor;
+    const float threshold = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_THRESHOLD);
+    if (!(fabsf(intensity) > threshold)) {
+      return zero_float3();
+    }
+  }
+  return native_fog_reflection_rgb(kg, offset + NATIVE_FOG_LIGHT_COLOR) * intensity;
+}
+
+ccl_device_inline float3 native_fog_positional_illumination(KernelGlobals kg, const float3 point)
+{
+  const uint count = uint(kernel_data_fetch(native_volume_data, NATIVE_FOG_LIGHT_COUNT));
+  float3 sum = zero_float3();
+  for (uint i = 0; i < count; i++) {
+    const uint offset = NATIVE_FOG_LIGHTS_START + i * NATIVE_FOG_LIGHT_SIZE;
+    /* Unsampled volumes already include all suns in their direct coefficient. */
+    if (kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_OUTER) == -2.0f) {
+      continue;
+    }
+    float3 to_light;
+    float distance;
+    sum += native_fog_light_illumination(kg, offset, point, &to_light, &distance);
+  }
+  return sum;
+}
+
+ccl_device_inline void native_fog_accumulate_reflection(KernelGlobals kg,
+                                                       const uint offset,
+                                                       const float density,
+                                                       const uint flags,
+                                                       const float span,
+                                                       const float full_span,
+                                                       const ccl_private Ray *ray,
+                                                       const float start,
+                                                       ccl_private float3 *reflection)
+{
+  if (!reflection || offset == NATIVE_FOG_NO_REFLECTION || density <= 0.0f || span <= 0.0f) {
+    return;
+  }
+  /* Preserve the native intermediate values under device fast math. */
+  volatile float scaled_density = density * 0.01f;
+  scaled_density = scaled_density * density;
+  const float optical_depth = scaled_density * span;
+  const bool logarithmic = flags & NATIVE_FOG_LOGARITHMIC;
+  const float ambient_strength = logarithmic ? 1.0f - expf(-optical_depth) :
+                                               min(1.0f, optical_depth);
+  *reflection += native_fog_reflection_rgb(kg, offset) * ambient_strength;
+
+  /* The native volume light sampler skips near-zero geometric spans. */
+  if (full_span > 1.0e-5f && !(flags & NATIVE_FOG_SAMPLED)) {
+    float3 direct = native_fog_reflection_rgb(kg, offset + NATIVE_FOG_DIRECT_OFFSET);
+    const float3 tint = native_fog_reflection_rgb(kg, offset + NATIVE_FOG_POSITIONAL_TINT_OFFSET);
+    if (!is_zero(tint)) {
+      /* Depth limits clip the optical span, but native samples over the full ray span. */
+      const float3 midpoint = ray->P + ray->D * (start + 0.5f * full_span);
+      direct += tint * native_fog_positional_illumination(kg, midpoint);
+    }
+    if (!is_zero(direct)) {
+      const float direct_strength = logarithmic ? 1.5f * ambient_strength : optical_depth;
+      *reflection += direct * direct_strength;
+    }
+  }
+}
+
+template<const bool shadow>
+ccl_device_inline NativeFogTransmission native_object_volume_transmission(
+    KernelGlobals kg,
+    const ccl_global KernelObject &object,
+    const ccl_private Ray *ray,
+    const float start,
+    const float span,
+    ccl_private float3 *reflection = nullptr)
+{
+  if (span <= 0.0f || (shadow && !(object.visibility & PATH_RAY_VISIBILITY_SHADOW))) {
+    return {one_spectrum(), 1.0f};
+  }
+  if (object.native_fog_flags & NATIVE_VOLUME_HAZE) {
+    return native_haze_transmission(
+        kg, object.native_haze.offset, object.native_haze.num_knots, ray, start, span);
+  }
+  if constexpr (!shadow) {
+    native_fog_accumulate_reflection(kg,
+                                     object.native_fog_reflection_offset,
+                                     object.native_fog.density,
+                                     object.native_fog_flags,
+                                     span,
+                                     span,
+                                     ray,
+                                     start,
+                                     reflection);
+  }
+  return native_fog_span_transmission(
+      object.native_fog.density, object.native_fog.color, object.native_fog_flags, span);
+}
+
+template<const bool shadow = false>
+ccl_device_inline NativeFogTransmission native_global_volume_transmission(
+    KernelGlobals kg,
+    const ccl_private Ray *ray,
+    const float start,
+    const float span,
+    const float previous_distance,
+    ccl_private float3 *reflection = nullptr)
+{
+  NativeFogTransmission transmission = {one_spectrum(), 1.0f};
+  if (span <= 0.0f) {
+    return transmission;
+  }
+  for (uint i = 0; i < kernel_data.native_global_volume_count; i++) {
+    const ccl_global KernelNativeGlobalVolume &volume = kernel_data_fetch(native_global_volumes, i);
+    if (shadow && !(volume.native_fog_flags & NATIVE_VOLUME_CAST_SHADOWS)) {
+      continue;
+    }
+    NativeFogTransmission factor;
+    if (volume.native_fog_flags & NATIVE_VOLUME_HAZE) {
+      factor = native_haze_transmission(
+          kg, volume.native_haze.offset, volume.native_haze.num_knots, ray, start, span);
+    }
+    else {
+      const float first = max(0.0f, volume.min_depth - previous_distance);
+      const float last = min(span, volume.max_depth - previous_distance);
+      const float covered_span = last - first;
+      if constexpr (!shadow) {
+        native_fog_accumulate_reflection(kg,
+                                         volume.native_fog_reflection_offset,
+                                         volume.native_fog.density,
+                                         volume.native_fog_flags,
+                                         covered_span,
+                                         span,
+                                         ray,
+                                         start,
+                                         reflection);
+      }
+      factor = native_fog_span_transmission(
+          volume.native_fog.density, volume.native_fog.color, volume.native_fog_flags, covered_span);
+    }
+    transmission.color *= factor.color;
+    transmission.scalar *= factor.scalar;
+  }
+  return transmission;
+}
+
+template<const bool shadow, typename IntegratorGenericState>
+ccl_device_inline NativeFogTransmission native_fog_transmission(KernelGlobals kg,
+                                                               const IntegratorGenericState state,
+                                                               const ccl_private Ray *ray,
+                                                               const float start,
+                                                               ccl_private float3 *reflection = nullptr)
+{
+  NativeFogTransmission transmission = {one_spectrum(), 1.0f};
+  const float span = ray->tmax - start;
+  if (span <= 0.0f) {
+    return transmission;
+  }
+  for (int i = 0; i < kernel_data.volume_stack_size; i++) {
+    const VolumeStack entry = volume_stack_read<shadow>(state, i);
+    if (entry.shader == SHADER_NONE) {
+      break;
+    }
+    if (entry.object == OBJECT_NONE) {
+      continue;
+    }
+    const ccl_global KernelObject &object = kernel_data_fetch(objects, entry.object);
+    const NativeFogTransmission factor = native_object_volume_transmission<shadow>(
+        kg, object, ray, start, span, reflection);
+    transmission.color *= factor.color;
+    if constexpr (!shadow) {
+      transmission.scalar *= factor.scalar;
+    }
+  }
+  return transmission;
+}
+
 template<const bool shadow, typename IntegratorGenericState>
 ccl_device_forceinline void volume_stack_write(IntegratorGenericState state,
                                                const int i,

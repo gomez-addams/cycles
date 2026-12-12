@@ -5,6 +5,12 @@
 /************************************ Path State *****************************/
 
 KERNEL_STRUCT_BEGIN(path)
+KERNEL_STRUCT_MEMBER(path, float, native_fog_span_start, KERNEL_FEATURE_NATIVE_FOG)
+KERNEL_STRUCT_MEMBER(path, float2, native_fog_cone, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(path, uint, native_raydiosity_probe_sample, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(path, float, native_global_volume_distance, KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME)
+KERNEL_STRUCT_MEMBER(path, float, native_fog_scalar_transmission, KERNEL_FEATURE_NATIVE_FOG_FILM)
+KERNEL_STRUCT_MEMBER(path, float, native_film_transmission_weight, KERNEL_FEATURE_NATIVE_FOG_FILM)
 /* Index of a pixel within the device render buffer where this path will write its result.
  * To get an actual offset within the buffer the value needs to be multiplied by the
  * `kernel_data.film.pass_stride`.
@@ -52,6 +58,7 @@ KERNEL_STRUCT_MEMBER(path, float, optical_depth, KERNEL_FEATURE_PATH_TRACING)
 KERNEL_STRUCT_MEMBER(path, float, mis_ray_pdf, KERNEL_FEATURE_PATH_TRACING)
 /* Object at last scatter point for light linking. */
 KERNEL_STRUCT_MEMBER(path, int, mis_ray_object, KERNEL_FEATURE_LIGHT_LINKING)
+KERNEL_STRUCT_MEMBER(path, int, glossy_path_light_set, KERNEL_FEATURE_LIGHT_LINKING)
 /* Normal at last scatter point for light tree. */
 KERNEL_STRUCT_MEMBER(path, packed_float3, mis_origin_n, KERNEL_FEATURE_PATH_TRACING)
 /* Filter glossy. */

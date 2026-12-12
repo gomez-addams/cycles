@@ -21,6 +21,8 @@
 #include "kernel/integrator/subsurface.h"
 #include "kernel/integrator/volume_stack.h"
 
+#include "kernel/sample/native_raydiosity.h"
+
 #include "kernel/types.h"
 #include "util/math_intersect.h"
 
@@ -240,7 +242,7 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
 #endif
 
   /* Write shadow ray and associated state to global memory. */
-  integrator_state_write_shadow_ray(shadow_state, ray);
+  integrator_state_write_shadow_ray(kg, shadow_state, ray);
   integrator_state_write_shadow_ray_self(shadow_state, ray);
 
   /* Copy state from main path to shadow path. */
@@ -349,7 +351,26 @@ ccl_device
     /* Sample position on a light. */
     const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
     const uint bounce = INTEGRATOR_STATE(state, path, bounce);
-    const float3 rand_light = path_state_rng_3D(kg, rng_state, PRNG_LIGHT);
+    float3 rand_light = path_state_rng_3D(kg, rng_state, PRNG_LIGHT);
+    /* The flat distribution assigns equal intervals to analytic lights. For
+     * fixed primary rays visit each sun once per cycle, keeping the existing
+     * selection PDF and ordinary sampling on all subsequent paths. */
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_BALANCED_SUNS) &&
+        (INTEGRATOR_STATE(state, path, visibility) & PATH_RAY_VISIBILITY_CAMERA) && bounce == 0 &&
+        INTEGRATOR_STATE(state, path, transparent_bounce) == 0 &&
+        !kernel_data.integrator.use_light_tree) {
+      const int count = kernel_data.integrator.num_lights;
+      if (count > 1 && count <= 32 &&
+          count == kernel_data.integrator.num_distribution &&
+          count == kernel_data.integrator.num_distant_lights &&
+          kernel_data.integrator.num_background_lights == 0) {
+        /* The first sample can use a different RNG scramble. The render
+         * buffer index stays fixed for all samples in this pixel's tile. */
+        const uint pixel = INTEGRATOR_STATE(state, path, render_pixel_index);
+        const uint index = (rng_state->sample + pixel % uint(count)) % uint(count);
+        rand_light.z = (float(index) + 0.5f) / float(count);
+      }
+    }
 
     if (!light_sample_from_position(kg,
                                     rand_light,
@@ -366,6 +387,9 @@ ccl_device
     }
   }
 
+  if (ls.type == LIGHT_SUN && !light_link_glossy_path_match(kg, state, ls.object)) {
+    return SHADER_EVAL_EMPTY;
+  }
   kernel_assert(ls.pdf != 0.0f);
 
   const bool is_transmission = dot(ls.D, sd->N) < 0.0f;
@@ -498,7 +522,8 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
     KernelGlobals kg,
     IntegratorState state,
     ccl_private ShaderData *sd,
-    const ccl_private RNGState *rng_state)
+    const ccl_private RNGState *rng_state,
+    const bool native_surface_budget)
 {
   /* Sample BSDF or BSSRDF. */
   if (!(sd->runtime_flag & (SR_BSDF | SR_BSSRDF))) {
@@ -506,7 +531,9 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
   }
 
   float3 rand_bsdf = path_state_rng_3D(kg, rng_state, PRNG_SURFACE_BSDF);
-  const ccl_private ShaderClosure *sc = surface_shader_bsdf_bssrdf_pick(sd, &rand_bsdf);
+  float selection_probability;
+  const ccl_private ShaderClosure *sc = surface_shader_bsdf_bssrdf_pick(
+      sd, &rand_bsdf, &selection_probability);
 
 #ifdef __SUBSURFACE__
   /* BSSRDF closure, we schedule subsurface intersection kernel. */
@@ -578,8 +605,22 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
   }
 
   if (label & LABEL_TRANSPARENT) {
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_FILM) &&
+        (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_TRANSPARENT_BACKGROUND))
+    {
+      const ccl_global KernelObject &object = kernel_data_fetch(objects, sd->object);
+      if (object.native_surface_transmission >= 0.0f) {
+        INTEGRATOR_STATE_WRITE(state, path, native_fog_scalar_transmission) *=
+            object.native_surface_transmission;
+        INTEGRATOR_STATE_WRITE(state, path, native_film_transmission_weight) /=
+            selection_probability;
+      }
+    }
     /* Only need to modify start distance for transparent. */
     INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(sd->ray_length);
+    if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) {
+      INTEGRATOR_STATE_WRITE(state, path, native_fog_span_start) = sd->ray_length;
+    }
   }
   else {
     /* Setup ray with changed origin and direction. */
@@ -622,11 +663,21 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
 #ifdef __LIGHT_LINKING__
     if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_LINKING) {
       INTEGRATOR_STATE_WRITE(state, path, mis_ray_object) = sd->object;
+      if (label & LABEL_DIFFUSE) {
+        /* Diffuse scattering starts a new illumination choice at this receiver. */
+        INTEGRATOR_STATE_WRITE(state, path, glossy_path_light_set) = -1;
+      }
+      else if ((label & LABEL_GLOSSY) && !(label & LABEL_SINGULAR)) {
+        const int set = kernel_data_fetch(objects, sd->object).glossy_path_light_set;
+        if (set >= 0) {
+          INTEGRATOR_STATE_WRITE(state, path, glossy_path_light_set) = set;
+        }
+      }
     }
 #endif
   }
 
-  path_state_next(kg, state, label, sd->runtime_flag);
+  path_state_next(kg, state, label, sd->runtime_flag, native_surface_budget);
 
   guiding_record_surface_bounce(kg,
                                 state,
@@ -641,15 +692,34 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
 }
 
 #ifdef __VOLUME__
-ccl_device_forceinline int integrate_surface_volume_only_bounce(IntegratorState state,
+ccl_device_forceinline int integrate_surface_volume_only_bounce(KernelGlobals kg,
+                                                                IntegratorState state,
                                                                 ccl_private ShaderData *sd)
 {
+  const int native_limit = kernel_data.integrator.native_surface_recursion_limit;
+  if (native_limit >= 0 && sd->object != OBJECT_NONE &&
+      (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG))
+  {
+    const ccl_global KernelObject &object = kernel_data_fetch(objects, sd->object);
+    const bool native_boundary = (object.native_fog_flags & NATIVE_VOLUME_HAZE) ||
+                                 object.native_fog.density >= 0.0f;
+    /* The native volume-only fallback has a minimum budget of 32. */
+    if (native_boundary && path_state_native_surface_recursion(state) >= max(native_limit, 32)) {
+      /* Native volume continuation at its cap samples the environment without tracing. */
+      return (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_DIFFUSE_ANCESTOR) ?
+                 LABEL_NONE :
+                 LABEL_NATIVE_BACKGROUND_FALLBACK;
+    }
+  }
   if (!path_state_volume_next(state)) {
     return LABEL_NONE;
   }
 
   /* Only modify start distance. */
   INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(sd->ray_length);
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) {
+    INTEGRATOR_STATE_WRITE(state, path, native_fog_span_start) = sd->ray_length;
+  }
 
   return LABEL_TRANSMIT | LABEL_TRANSPARENT;
 }
@@ -731,7 +801,7 @@ ccl_device_forceinline void integrate_surface_ao(KernelGlobals kg,
 #  endif
 
   /* Write shadow ray and associated state to global memory. */
-  integrator_state_write_shadow_ray(shadow_state, &ray);
+  integrator_state_write_shadow_ray(kg, shadow_state, &ray);
   integrator_state_write_shadow_ray_self(shadow_state, &ray);
 
   /* Copy state from main path to shadow path. */
@@ -763,6 +833,128 @@ ccl_device_forceinline void integrate_surface_ao(KernelGlobals kg,
 }
 #endif /* defined(__AO__) */
 
+ccl_device_inline void integrate_surface_disable_native_transmission(ccl_private ShaderData *sd)
+{
+  bool has_bsdf = false;
+  for (int i = 0; i < sd->num_closure; i++) {
+    ccl_private ShaderClosure *sc = &sd->closure[i];
+    if (sc->type == CLOSURE_BSDF_TRANSPARENT_ID) {
+      sc->type = CLOSURE_NONE_ID;
+      sc->sample_weight = 0.0f;
+    }
+    has_bsdf = has_bsdf || CLOSURE_IS_BSDF(sc->type);
+  }
+  sd->closure_transparent_extinction = zero_spectrum();
+  sd->runtime_flag &= ~SR_TRANSPARENT;
+  if (!has_bsdf) {
+    sd->runtime_flag &= ~(SR_BSDF | SR_BSDF_HAS_EVAL);
+  }
+}
+
+ccl_device_inline const ccl_private ShaderClosure *integrate_surface_native_raydiosity_diffuse(
+    const ccl_private ShaderData *sd)
+{
+  for (int i = 0; i < sd->num_closure; i++) {
+    const ccl_private ShaderClosure *sc = &sd->closure[i];
+    if (CLOSURE_IS_BSDF_DIFFUSE(sc->type) && sc->type < CLOSURE_BSDF_TRANSLUCENT_ID) {
+      return sc;
+    }
+  }
+  return nullptr;
+}
+
+ccl_device_inline void integrate_surface_native_raydiosity_parent(
+    KernelGlobals kg,
+    ConstIntegratorState state,
+    const ccl_private ShaderData *sd,
+    ccl_global float *ccl_restrict render_buffer,
+    const PathRayVisibility visibility,
+    const uint32_t path_flag)
+{
+  const int position = kernel_data.film.pass_native_parent_position;
+  const int normal = kernel_data.film.pass_native_parent_normal;
+  const int geometry = kernel_data.film.pass_native_parent_geometry;
+  const int throughput = kernel_data.film.pass_native_parent_throughput;
+  if (position == PASS_UNUSED || normal == PASS_UNUSED || geometry == PASS_UNUSED ||
+      throughput == PASS_UNUSED || kernel_data.native_raydiosity_probe_seed != 0 ||
+      !(visibility & PATH_RAY_VISIBILITY_CAMERA) || (path_flag & PATH_RAY_SHADOW_CATCHER_PASS) ||
+      INTEGRATOR_STATE(state, path, sample) != 0 || sd->object == OBJECT_NONE ||
+      !is_zero(surface_shader_transparency(sd)))
+  {
+    return;
+  }
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NODE_PORTAL) &&
+      INTEGRATOR_STATE(state, path, portal_bounce) != 0)
+  {
+    return;
+  }
+
+  const ccl_private ShaderClosure *diffuse = integrate_surface_native_raydiosity_diffuse(sd);
+  /* Native ambient gathering survives a black direct diffuse texel. Only tagged
+   * receivers with an unmodified shading normal can omit the diffuse closure. */
+  if (diffuse == nullptr &&
+      !(kernel_data_fetch(objects, sd->object).native_fog_flags & NATIVE_RAYDIOSITY_RECEIVER))
+  {
+    return;
+  }
+  ccl_global float *pixel = film_pass_pixel_render_buffer(kg, state, render_buffer);
+  if (pixel[position + 3] != 0.0f) {
+    return;
+  }
+
+  /* A single camera path owns sample zero, including its straight continuations. */
+  film_overwrite_pass_float3(pixel + position, sd->P);
+  film_overwrite_pass_float3(
+      pixel + normal, diffuse ? diffuse->N : safe_normalize_fallback(sd->N, sd->N));
+  film_overwrite_pass_float(pixel + normal + 3, sd->ray_length);
+  film_overwrite_pass_float3(pixel + geometry, sd->Ng);
+  film_overwrite_pass_float(pixel + geometry + 3, sd->time);
+  film_overwrite_pass_float3(
+      pixel + throughput, spectrum_to_rgb(INTEGRATOR_STATE(state, path, throughput)));
+  film_overwrite_pass_float(pixel + throughput + 3, 0.0f);
+  film_overwrite_pass_float(pixel + position + 3, float(sd->object) + 1.0f);
+}
+
+ccl_device_inline int integrate_surface_native_raydiosity_probe(KernelGlobals kg,
+                                                                 IntegratorState state,
+                                                                 const ccl_private ShaderData *sd)
+{
+  const ccl_private ShaderClosure *diffuse = integrate_surface_native_raydiosity_diffuse(sd);
+  if (diffuse == nullptr) {
+    return LABEL_NONE;
+  }
+
+  const uint seed = uint(kernel_data.native_raydiosity_probe_seed - 1);
+  const uint ordinal = INTEGRATOR_STATE(state, path, native_raydiosity_probe_sample);
+  /* The first native diffuse level uses dimensions 2 and 3 for its QMC rotation. */
+  const float2 rotation = native_raydiosity_qmc_rotation(seed, 2u);
+  const float3 normal = diffuse->N;
+  const float3 direction = native_raydiosity_direction(
+      native_raydiosity_qmc_sample(rotation, ordinal), normal);
+  if (dot(direction, sd->Ng) <= 0.0f) {
+    /* A rejected direction leaves its output slot empty. A full gather resamples. */
+    return LABEL_NONE;
+  }
+
+  const float2 cone = INTEGRATOR_STATE(state, path, native_fog_cone);
+  const float half_minimum = 0.5f * kernel_data_fetch(native_volume_data,
+                                                     NATIVE_FOG_SAMPLING_RAY_MIN_DISTANCE);
+  Ray ray ccl_optional_struct_init;
+  ray.P = sd->P + half_minimum * normal;
+  ray.D = normalize(direction);
+  ray.tmin = half_minimum;
+  ray.tmax = FLT_MAX;
+  ray.time = sd->time;
+#ifdef __RAY_DIFFERENTIALS__
+  ray.dP = cone.y;
+  ray.dD = cone.x;
+#endif
+  integrator_state_write_ray(state, &ray);
+
+  path_state_native_raydiosity_child(kg, state, sd->runtime_flag, cone);
+  return LABEL_REFLECT | LABEL_DIFFUSE;
+}
+
 template<uint64_t node_feature_mask>
 ccl_device int integrate_surface(KernelGlobals kg,
                                  IntegratorState state,
@@ -780,11 +972,19 @@ ccl_device int integrate_surface(KernelGlobals kg,
 
   const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+  const bool native_raydiosity_probe = kernel_data.native_raydiosity_probe_seed != 0;
+  const bool native_raydiosity_primary = path_state_native_raydiosity_probe_primary(kg, path_flag);
 
   /* Skip most work for volume bounding surface. */
 #ifdef __VOLUME__
   if (!(sd.shader_flag & SD_HAS_ONLY_VOLUME)) {
 #endif
+    const int native_limit = kernel_data.integrator.native_surface_recursion_limit;
+    const bool native_surface_budget =
+        native_limit >= 0 && sd.object != OBJECT_NONE &&
+        kernel_data_fetch(objects, sd.object).native_surface_transmission >= 0.0f;
+    const bool native_at_limit = native_surface_budget &&
+                                 path_state_native_surface_recursion(state) >= native_limit;
 #ifdef __SUBSURFACE__
     /* Can skip shader evaluation for BSSRDF exit point without bump mapping. */
     if (!(path_flag & PATH_RAY_SUBSURFACE) || ((sd.shader_flag & SD_HAS_BSSRDF_BUMP)))
@@ -821,6 +1021,14 @@ ccl_device int integrate_surface(KernelGlobals kg,
     {
       /* Filter closures. */
       surface_shader_prepare_closures(kg, state, &sd, path_visibility);
+      if (native_at_limit && (path_flag & PATH_RAY_DIFFUSE_ANCESTOR)) {
+        /* Native does not sample a fallback background through a diffuse ancestor. */
+        integrate_surface_disable_native_transmission(&sd);
+      }
+
+      if (native_raydiosity_primary && is_zero(surface_shader_transparency(&sd))) {
+        return integrate_surface_native_raydiosity_probe(kg, state, &sd);
+      }
 
       /* Evaluate holdout. */
       if (!integrate_surface_holdout(kg, state, &sd, render_buffer)) {
@@ -828,7 +1036,7 @@ ccl_device int integrate_surface(KernelGlobals kg,
       }
 
       /* Write emission. */
-      if (sd.runtime_flag & SR_EMISSION) {
+      if (!native_raydiosity_primary && (sd.runtime_flag & SR_EMISSION)) {
         integrate_surface_emission(kg, state, &sd, render_buffer);
       }
 
@@ -840,6 +1048,9 @@ ccl_device int integrate_surface(KernelGlobals kg,
       if (integrate_surface_terminate(state, path_flag)) {
         return LABEL_NONE;
       }
+
+      integrate_surface_native_raydiosity_parent(
+          kg, state, &sd, render_buffer, path_visibility, path_flag);
 
       /* Write render passes. */
 #ifdef __PASSES__
@@ -864,22 +1075,42 @@ ccl_device int integrate_surface(KernelGlobals kg,
 #endif
     /* Direct light. */
     PROFILING_EVENT(PROFILING_SHADE_SURFACE_DIRECT_LIGHT);
-    const ShaderEvalResult result = integrate_surface_direct_light<node_feature_mask>(
-        kg, state, &sd, &rng_state);
-    if (result == SHADER_EVAL_CACHE_MISS) {
-      return LABEL_CACHE_MISS;
+    if (!native_raydiosity_primary) {
+      const ShaderEvalResult result = integrate_surface_direct_light<node_feature_mask>(
+          kg, state, &sd, &rng_state);
+      if (result == SHADER_EVAL_CACHE_MISS) {
+        return LABEL_CACHE_MISS;
+      }
     }
 
 #if defined(__AO__)
     /* Ambient occlusion pass. */
-    if (kernel_data.kernel_features & KERNEL_FEATURE_AO) {
+    if (!native_raydiosity_probe && (kernel_data.kernel_features & KERNEL_FEATURE_AO)) {
       PROFILING_EVENT(PROFILING_SHADE_SURFACE_AO);
       integrate_surface_ao(kg, state, &sd, &rng_state);
     }
 #endif
 
     PROFILING_EVENT(PROFILING_SHADE_SURFACE_INDIRECT_LIGHT);
-    continue_path_label = integrate_surface_bsdf_bssrdf_bounce(kg, state, &sd, &rng_state);
+    if (native_raydiosity_probe) {
+      /* Continue through straight transmission only. The child still had a direct-light
+       * evaluation on this surface, including opaque hits. */
+      if (!(sd.runtime_flag & SR_TRANSPARENT)) {
+        return LABEL_NONE;
+      }
+      for (int i = 0; i < sd.num_closure; i++) {
+        if (sd.closure[i].type != CLOSURE_BSDF_TRANSPARENT_ID) {
+          sd.closure[i].type = CLOSURE_NONE_ID;
+          sd.closure[i].sample_weight = 0.0f;
+        }
+      }
+    }
+    continue_path_label = integrate_surface_bsdf_bssrdf_bounce(
+        kg, state, &sd, &rng_state, native_surface_budget);
+    if (native_at_limit && (continue_path_label & LABEL_TRANSPARENT)) {
+      /* Apply this surface's tint and scalar, then sample the environment directly. */
+      continue_path_label = LABEL_NATIVE_BACKGROUND_FALLBACK;
+    }
 #ifdef __VOLUME__
   }
   else {
@@ -892,12 +1123,19 @@ ccl_device int integrate_surface(KernelGlobals kg,
 #  endif
 
     PROFILING_EVENT(PROFILING_SHADE_SURFACE_INDIRECT_LIGHT);
-    continue_path_label = integrate_surface_volume_only_bounce(state, &sd);
+    continue_path_label = integrate_surface_volume_only_bounce(kg, state, &sd);
   }
 
   if (continue_path_label & LABEL_TRANSMIT) {
-    /* Enter/Exit volume. */
-    volume_stack_enter_exit<false>(kg, state, &sd);
+    /* Native straight transmission with refraction disabled keeps its incoming stack.
+     * Leave camera initialization and shadow intersections to their separate stack paths. */
+    const bool keep_fog_stack = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) &&
+                                (sd.shader_flag & SD_HAS_ONLY_VOLUME) && sd.object != OBJECT_NONE &&
+                                !(kernel_data_fetch(objects, sd.object).native_fog_flags &
+                                  NATIVE_FOG_SURFACE_STACK);
+    if (!keep_fog_stack) {
+      volume_stack_enter_exit<false>(kg, state, &sd);
+    }
   }
 #endif
 
@@ -948,6 +1186,15 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
 
   if (continue_path_label == LABEL_NONE) {
     integrator_path_terminate(kg, state, render_buffer, current_kernel);
+    return;
+  }
+
+  if (continue_path_label == LABEL_NATIVE_BACKGROUND_FALLBACK) {
+    /* Background shading uses the intersection primitive as the sun-loop resume offset.
+     * The native fallback samples the environment only, without evaluating distant lights. */
+    INTEGRATOR_STATE_WRITE(state, isect, prim) = kernel_data.integrator.num_lights;
+    INTEGRATOR_STATE_WRITE(state, path, flag) |= PATH_RAY_MIS_SKIP;
+    integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
     return;
   }
 

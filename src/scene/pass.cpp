@@ -71,6 +71,10 @@ const NodeEnum *Pass::get_type_enum()
     /* Data passes. */
     pass_type_enum.insert("depth", PASS_DEPTH);
     pass_type_enum.insert("primary_hit_depth", PASS_PRIMARY_HIT_DEPTH);
+    pass_type_enum.insert("native_parent_position", PASS_NATIVE_PARENT_POSITION);
+    pass_type_enum.insert("native_parent_normal", PASS_NATIVE_PARENT_NORMAL);
+    pass_type_enum.insert("native_parent_geometry", PASS_NATIVE_PARENT_GEOMETRY);
+    pass_type_enum.insert("native_parent_throughput", PASS_NATIVE_PARENT_THROUGHPUT);
     pass_type_enum.insert("position", PASS_POSITION);
     pass_type_enum.insert("normal", PASS_NORMAL);
     pass_type_enum.insert("roughness", PASS_ROUGHNESS);
@@ -183,6 +187,13 @@ PassInfo Pass::get_info(const PassType type,
     case PASS_DEPTH:
     case PASS_PRIMARY_HIT_DEPTH:
       pass_info.num_components = 1;
+      pass_info.use_filter = false;
+      break;
+    case PASS_NATIVE_PARENT_POSITION:
+    case PASS_NATIVE_PARENT_NORMAL:
+    case PASS_NATIVE_PARENT_GEOMETRY:
+    case PASS_NATIVE_PARENT_THROUGHPUT:
+      pass_info.num_components = 4;
       pass_info.use_filter = false;
       break;
     case PASS_MIST:

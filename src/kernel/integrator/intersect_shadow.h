@@ -56,6 +56,9 @@ ccl_device bool integrate_intersect_shadow_opaque(KernelGlobals kg,
 ccl_device_forceinline int integrate_shadow_max_transparent_hits(KernelGlobals kg,
                                                                  ConstIntegratorShadowState state)
 {
+  if (kernel_data.integrator.native_surface_recursion_limit >= 0) {
+    return INTEGRATOR_STATE(state, shadow_path, native_recursion_remaining);
+  }
   const int transparent_max_bounce = kernel_data.integrator.transparent_max_bounce;
   const int transparent_bounce = INTEGRATOR_STATE(state, shadow_path, transparent_bounce);
 
@@ -160,6 +163,60 @@ ccl_device void integrator_intersect_shadow(KernelGlobals kg, IntegratorShadowSt
   /* Compute visibility. */
   const uint visibility = integrate_intersect_shadow_visibility(state);
 
+#ifdef __VOLUME__
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER) &&
+      INTEGRATOR_STATE(state, shadow_path, native_fog_sample_status) == NATIVE_FOG_SAMPLE_BUFFER_PROBE)
+  {
+    Intersection hit ccl_optional_struct_init;
+    const float near = ray.tmin;
+    const float half_near = 0.5f * near;
+    const uint probe_visibility =
+        (visibility & PATH_RAY_VISIBILITY_SHADOW) != 0 ?
+            PATH_RAY_VISIBILITY_OBJECT_ALL :
+            SHADOW_CATCHER_VISIBILITY_SHIFT(PATH_RAY_VISIBILITY_OBJECT_ALL);
+    float origin_distance = half_near;
+    float depth_offset = half_near;
+    bool found = false;
+    for (;;) {
+#  ifdef __NATIVE_METAL_ROBUST_BVH__
+      /* BVH2 writes PRIM_NONE on a miss. Initialize it here too, since invalid rays
+       * return before traversal. Read the hit record directly on software Metal. */
+      hit.prim = PRIM_NONE;
+      scene_intersect(kg, &ray, probe_visibility, &hit);
+      if (hit.prim == PRIM_NONE) {
+        break;
+      }
+#  else
+      if (!scene_intersect(kg, &ray, probe_visibility, &hit)) {
+        break;
+      }
+#  endif
+      const uint hit_visibility = kernel_data_fetch(objects, hit.object).visibility;
+      if ((hit_visibility & visibility) != 0 &&
+          !(intersection_get_shader_flags(kg, hit.prim, hit.type) & SD_HAS_ONLY_VOLUME))
+      {
+        found = true;
+        break;
+      }
+      /* Each native retry advances past the noncaster and shifts the new origin by half
+       * the minimum. The returned depth includes the advance and omits the origin shift. */
+      const float hit_from_origin = hit.t - origin_distance;
+      origin_distance += hit_from_origin * (1.0f + 1.0e-7f) + near + half_near;
+      depth_offset += half_near;
+      ray.tmin = max(intersection_t_offset(hit.t), origin_distance + half_near);
+    }
+    if (found) {
+      /* Keep the actual intersection for shading, including any material evaluation retry. */
+      integrator_state_write_shadow_isect(state, &hit, 0);
+      INTEGRATOR_STATE_WRITE(state, shadow_path, native_fog_buffer_depth) = hit.t - depth_offset;
+    }
+    INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = found ? 1 : 0;
+    integrator_shadow_path_next(
+        state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
+    return;
+  }
+#endif
+
 #ifdef __TRANSPARENT_SHADOWS__
   /* TODO: compile different kernels depending on this? Especially for OptiX
    * conditional trace calls are bad. */
@@ -171,6 +228,14 @@ ccl_device void integrator_intersect_shadow(KernelGlobals kg, IntegratorShadowSt
 #endif
 
   if (opaque_hit) {
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SAMPLED) &&
+        INTEGRATOR_STATE(state, shadow_path, native_fog_sample_status) == NATIVE_FOG_SAMPLE_TRACING)
+    {
+      INTEGRATOR_STATE_WRITE(state, shadow_path, native_fog_sample_status) = NATIVE_FOG_SAMPLE_BLOCKED;
+      integrator_shadow_path_next(
+          state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
+      return;
+    }
     /* Hit an opaque surface, shadow path ends here. */
     integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW);
     return;

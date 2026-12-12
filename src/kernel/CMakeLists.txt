@@ -193,6 +193,7 @@ set(SRC_KERNEL_INTEGRATOR_HEADERS
   integrator/intersect_shadow.h
   integrator/intersect_subsurface.h
   integrator/intersect_volume_stack.h
+  integrator/native_fog_sampling.h
   integrator/guiding.h
   integrator/megakernel.h
   integrator/mnee.h
@@ -236,6 +237,7 @@ set(SRC_KERNEL_SAMPLE_HEADERS
   sample/lcg.h
   sample/mapping.h
   sample/mis.h
+  sample/native_raydiosity.h
   sample/pattern.h
   sample/sobol_burley.h
   sample/tabulated_sobol.h

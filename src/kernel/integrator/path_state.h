@@ -38,6 +38,14 @@ ccl_device_inline void path_state_init(IntegratorState state,
   path_state_init_queues(state);
 }
 
+ccl_device_inline void path_state_reset_native_fog_cone(KernelGlobals kg, IntegratorState state)
+{
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SAMPLED) {
+    /* A negative tangent selects the scene's existing camera cone. */
+    INTEGRATOR_STATE_WRITE(state, path, native_fog_cone) = make_float2(-1.0f, 0.0f);
+  }
+}
+
 /* Initialize the rest of the path state needed to continue the path integration. */
 ccl_device_inline void path_state_init_integrator(KernelGlobals kg,
                                                   IntegratorState state,
@@ -53,6 +61,17 @@ ccl_device_inline void path_state_init_integrator(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(state, path, transparent_bounce) = 0;
   INTEGRATOR_STATE_WRITE(state, path, volume_bounce) = 0;
   INTEGRATOR_STATE_WRITE(state, path, volume_bounds_bounce) = 0;
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) {
+    INTEGRATOR_STATE_WRITE(state, path, native_fog_span_start) = -1.0f;
+  }
+  path_state_reset_native_fog_cone(kg, state);
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) {
+    INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = 0.0f;
+  }
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_FILM) {
+    INTEGRATOR_STATE_WRITE(state, path, native_fog_scalar_transmission) = 1.0f;
+    INTEGRATOR_STATE_WRITE(state, path, native_film_transmission_weight) = 1.0f;
+  }
   if ((kernel_data.kernel_features & KERNEL_FEATURE_NODE_PORTAL)) {
     INTEGRATOR_STATE_WRITE(state, path, portal_bounce) = 0;
   }
@@ -105,17 +124,30 @@ ccl_device_inline void path_state_init_integrator(KernelGlobals kg,
 #ifdef __LIGHT_LINKING__
   if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_LINKING) {
     INTEGRATOR_STATE_WRITE(state, path, mis_ray_object) = kernel_data.background.object_index;
+    INTEGRATOR_STATE_WRITE(state, path, glossy_path_light_set) = -1;
   }
 #endif
+}
+
+ccl_device_inline int path_state_native_surface_recursion(ConstIntegratorState state)
+{
+  return INTEGRATOR_STATE(state, path, transparent_bounce) +
+         INTEGRATOR_STATE(state, path, volume_bounds_bounce);
 }
 
 ccl_device_inline void path_state_next(KernelGlobals kg,
                                        IntegratorState state,
                                        const int label,
-                                       const int runtime_flag)
+                                       const int runtime_flag,
+                                       const bool native_surface_budget = false)
 {
   PathRayVisibility visibility = INTEGRATOR_STATE(state, path, visibility);
   uint32_t flag = INTEGRATOR_STATE(state, path, flag);
+
+  /* Only straight transparency keeps the origin and direction that define an explicit cone. */
+  if (!(label & LABEL_TRANSPARENT) || (label & LABEL_RAY_PORTAL)) {
+    path_state_reset_native_fog_cone(kg, state);
+  }
 
   /* ray through transparent keeps same flags from previous ray and is
    * not counted as a regular bounce, transparent has separate max */
@@ -123,7 +155,15 @@ ccl_device_inline void path_state_next(KernelGlobals kg,
     const int transparent_bounce = INTEGRATOR_STATE(state, path, transparent_bounce) + 1;
 
     flag |= PATH_RAY_TRANSPARENT;
-    if (transparent_bounce >= kernel_data.integrator.transparent_max_bounce) {
+    if (native_surface_budget) {
+      flag |= PATH_RAY_NATIVE_STRAIGHT;
+    }
+    else {
+      flag &= ~PATH_RAY_NATIVE_STRAIGHT;
+    }
+    if (!native_surface_budget &&
+        transparent_bounce >= kernel_data.integrator.transparent_max_bounce)
+    {
       /* FIXME: `transparent_max_bounce` could be 0, but `transparent_bounce` is at least 1 when we
        * enter this path. */
       flag |= PATH_RAY_TERMINATE_ON_NEXT_SURFACE;
@@ -149,7 +189,8 @@ ccl_device_inline void path_state_next(KernelGlobals kg,
 
   visibility = PATH_RAY_VISIBILITY_NONE;
   flag &= ~(PATH_RAY_REFLECT | PATH_RAY_SINGULAR | PATH_RAY_TRANSPARENT |
-            PATH_RAY_IMPORTANCE_BAKE | PATH_RAY_MIS_SKIP | PATH_RAY_MIS_HAD_TRANSMISSION);
+            PATH_RAY_IMPORTANCE_BAKE | PATH_RAY_MIS_SKIP | PATH_RAY_MIS_HAD_TRANSMISSION |
+            PATH_RAY_NATIVE_STRAIGHT);
 
 #ifdef __VOLUME__
   if (label & LABEL_VOLUME_SCATTER) {
@@ -276,10 +317,45 @@ ccl_device_inline PathRayVisibility path_state_ray_visibility(ConstIntegratorSta
   return visibility;
 }
 
+ccl_device_inline bool path_state_native_raydiosity_probe_primary(KernelGlobals kg,
+                                                                  const uint32_t path_flag)
+{
+  return kernel_data.native_raydiosity_probe_seed != 0 && !(path_flag & PATH_RAY_DIFFUSE_ANCESTOR);
+}
+
+ccl_device_inline void path_state_native_raydiosity_child(KernelGlobals kg,
+                                                          IntegratorState state,
+                                                          const int runtime_flag,
+                                                          const float2 cone)
+{
+  path_state_next(kg, state, LABEL_REFLECT | LABEL_DIFFUSE, runtime_flag);
+  /* Ray queries return unweighted child radiance. */
+  INTEGRATOR_STATE_WRITE(state, path, throughput) = one_spectrum();
+  INTEGRATOR_STATE_WRITE(state, path, flag) &= ~PATH_RAY_TERMINATE_AFTER_TRANSPARENT;
+  INTEGRATOR_STATE_WRITE(state, path, flag) |= PATH_RAY_MIS_SKIP;
+  INTEGRATOR_STATE_WRITE(state, path, native_fog_cone) = cone;
+  INTEGRATOR_STATE_WRITE(state, path, native_fog_span_start) = -1.0f;
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) {
+    INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = 0.0f;
+  }
+}
+
 ccl_device_inline float path_state_continuation_probability(KernelGlobals kg,
                                                             ConstIntegratorState state,
                                                             const uint32_t path_flag)
 {
+  if (kernel_data.native_raydiosity_probe_seed != 0) {
+    /* The probe records every launched ray before any gather normalization. */
+    return 1.0f;
+  }
+
+  /* Keep native straight camera transmission independent of beauty-path roulette. */
+  if ((path_flag & PATH_RAY_TRANSPARENT_BACKGROUND) &&
+      ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_FILM) ||
+       (path_flag & PATH_RAY_NATIVE_STRAIGHT)))
+  {
+    return 1.0f;
+  }
   if (path_flag & PATH_RAY_TRANSPARENT) {
     const int transparent_bounce = INTEGRATOR_STATE(state, path, transparent_bounce);
     /* Do at least specified number of bounces without RR. */

@@ -5,6 +5,33 @@
 /********************************* Shadow Path State **************************/
 
 KERNEL_STRUCT_BEGIN(shadow_path)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_span_start, KERNEL_FEATURE_NATIVE_FOG)
+/* Self-contained sampled native Fog work item. Retained between shadow candidates. */
+KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, native_fog_sample_status, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, native_fog_buffer_corner, KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER)
+KERNEL_STRUCT_MEMBER(shadow_path, float2, native_fog_buffer_uv, KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_buffer_visibility, KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_buffer_depth, KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER)
+KERNEL_STRUCT_MEMBER(shadow_path, uint, native_fog_sample_local_count, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, uint, native_fog_sample_volume, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, uint, native_fog_sample_light, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_fog_sample_origin, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_fog_sample_direction, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_fog_sample_result, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_fog_sample_coefficient, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, native_fog_sample_throughput, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_shadow_threshold, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_span, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_remaining, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_step, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_initial_step, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_previous_depth, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_far_footprint, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_cone_tangent, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, uint16_t, native_fog_sample_rng_offset, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, uint16_t, native_fog_sample_transparent_bounce, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, uint16_t, native_fog_sample_volume_bounce, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, native_fog_sample_recursion_remaining, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 /* Index of a pixel within the device render buffer. */
 KERNEL_STRUCT_MEMBER(shadow_path, uint32_t, render_pixel_index, KERNEL_FEATURE_PATH_TRACING)
 /* Current sample number. */
@@ -31,6 +58,8 @@ KERNEL_STRUCT_MEMBER(shadow_path, uint16_t, portal_bounce, KERNEL_FEATURE_NODE_P
 KERNEL_STRUCT_MEMBER(shadow_path, uint16_t, queued_kernel, KERNEL_FEATURE_PATH_TRACING)
 /* enum PathRayVisibilityFlag, limited to bits from PATH_RAY_VISIBILITY_ALL  */
 KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, visibility, KERNEL_FEATURE_PATH_TRACING)
+/* Remaining native shadow intersections after the inherited camera limit check. */
+KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, native_recursion_remaining, KERNEL_FEATURE_PATH_TRACING)
 /* enum PathRayFlag */
 KERNEL_STRUCT_MEMBER(shadow_path, uint32_t, flag, KERNEL_FEATURE_PATH_TRACING)
 /* Throughput. */

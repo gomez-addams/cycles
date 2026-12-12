@@ -372,6 +372,18 @@ void Scene::device_update(Device *device_, Progress &progress)
   progress.set_status("Updating Integrator");
   integrator->device_update(device, &dscene, this);
 
+  /* Enabled lights are known only after light sync. A partial cycle would
+   * give some suns extra weight when replaying XML with a new sample count. */
+  if (dscene.data.kernel_features & KERNEL_FEATURE_NATIVE_BALANCED_SUNS) {
+    const int count = dscene.data.integrator.num_lights;
+    const int samples = integrator->get_aa_samples();
+    if (count < 2 || samples <= 0 || samples % count != 0 ||
+        integrator->get_use_sample_subset() || integrator->get_use_adaptive_sampling())
+    {
+      dscene.data.kernel_features &= ~KERNEL_FEATURE_NATIVE_BALANCED_SUNS;
+    }
+  }
+
   if (progress.get_cancel() || device->have_error()) {
     return;
   }
@@ -400,6 +412,27 @@ void Scene::device_update(Device *device_, Progress &progress)
 
   if (device->have_error() == false) {
     dscene.data.volume_stack_size = get_volume_stack_size();
+
+    if (dscene.camera_pixel_mask.size() != 0) {
+      dscene.camera_pixel_mask.copy_to_device_if_modified();
+      dscene.camera_pixel_mask.clear_modified();
+      dscene.data.use_camera_pixel_mask = true;
+    }
+    if (dscene.camera_raster_offsets.size() != 0) {
+      dscene.camera_raster_offsets.copy_to_device_if_modified();
+      dscene.camera_raster_offsets.clear_modified();
+      dscene.data.use_camera_raster_offsets = true;
+    }
+    if (dscene.camera_native_fog_cones.size() != 0) {
+      dscene.camera_native_fog_cones.copy_to_device_if_modified();
+      dscene.camera_native_fog_cones.clear_modified();
+      dscene.data.use_camera_native_fog_cones = true;
+    }
+    if (dscene.native_raydiosity_children.size() != 0) {
+      dscene.native_raydiosity_children.copy_to_device_if_modified();
+      dscene.native_raydiosity_children.clear_modified();
+      dscene.data.native_raydiosity_probe_seed = -1;
+    }
 
     progress.set_status("Updating Device", "Writing constant memory");
     device->const_copy_to("data", &dscene.data, sizeof(dscene.data));
@@ -562,7 +595,30 @@ void Scene::update_kernel_features()
   bool has_caustics_caster = false;
   bool has_caustics_light = false;
 
+  if (integrator->get_native_balanced_suns()) {
+    kernel_features |= KERNEL_FEATURE_NATIVE_BALANCED_SUNS;
+  }
+  if (native_fog_sampling.max_steps > 0.0f) {
+    kernel_features |= KERNEL_FEATURE_NATIVE_FOG_SAMPLED;
+    if (native_fog_sampling.shadow_buffer_softness > 0.0f) {
+      kernel_features |= KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER;
+    }
+  }
+  if (!native_global_volumes.empty()) {
+    kernel_features |= KERNEL_FEATURE_VOLUME | KERNEL_FEATURE_NATIVE_FOG |
+                       KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME;
+    if (background->get_transparent()) {
+      kernel_features |= KERNEL_FEATURE_NATIVE_FOG_FILM;
+    }
+  }
+
   for (Object *object : objects) {
+    if (object->get_native_fog_density() >= 0.0f) {
+      kernel_features |= KERNEL_FEATURE_NATIVE_FOG;
+      if (background->get_transparent()) {
+        kernel_features |= KERNEL_FEATURE_NATIVE_FOG_FILM;
+      }
+    }
     if (object->get_is_caustics_caster()) {
       has_caustics_caster = true;
     }

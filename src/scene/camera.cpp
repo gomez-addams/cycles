@@ -103,6 +103,10 @@ NODE_DEFINE(Camera)
   SOCKET_FLOAT(longitude_min, "Longitude Min", -M_PI_F);
   SOCKET_FLOAT(longitude_max, "Longitude Max", M_PI_F);
   SOCKET_FLOAT(fov, "FOV", M_PI_4_F);
+  SOCKET_POINT2(native_pinhole_center, "Native Pinhole Center", make_float2(FLT_MAX, FLT_MAX));
+  SOCKET_POINT2(native_pinhole_raster_size, "Native Pinhole Raster Size", make_float2(0.0f, 0.0f));
+  SOCKET_FLOAT(native_pinhole_step, "Native Pinhole Step", 0.0f);
+  SOCKET_VECTOR(native_pinhole_forward, "Native Pinhole Forward", zero_float3());
   SOCKET_FLOAT(fov_pre, "FOV Pre", M_PI_4_F);
   SOCKET_FLOAT(fov_post, "FOV Post", M_PI_4_F);
 
@@ -237,7 +241,9 @@ void Camera::update(Scene *scene)
     need_device_update = true;
   }
 
-  if (!is_modified()) {
+  if (!is_modified() &&
+      !(native_pinhole_step > 0.0f && previous_need_motion != need_motion))
+  {
     return;
   }
 
@@ -519,6 +525,30 @@ void Camera::update(Scene *scene)
   kcam->dx = make_float4(dx);
   kcam->dy = make_float4(dy);
 
+  /* Native center coordinates belong to the complete captured raster. Keep its
+   * matrix projection for other consumers and for non-pinhole camera modes. */
+  kcam->native_pinhole = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  kcam->native_pinhole_forward = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  if (native_pinhole_step > 0.0f && isfinite_safe(native_pinhole_step) &&
+      fabsf(native_pinhole_center.x) < FLT_MAX && fabsf(native_pinhole_center.y) < FLT_MAX &&
+      isfinite_safe(native_pinhole_forward) && !is_zero(native_pinhole_forward) &&
+      camera_type == CAMERA_PERSPECTIVE && aperturesize == 0.0f && stereo_eye == STEREO_NONE &&
+      !use_spherical_stereo && need_motion == Scene::MOTION_NONE && motion.empty() &&
+      !use_perspective_motion && width == full_width && height == full_height &&
+      native_pinhole_raster_size.x == float(width) &&
+      native_pinhole_raster_size.y == float(height) && border == BoundBox2D::full &&
+      viewport_camera_border == BoundBox2D::full)
+  {
+    kcam->native_pinhole = make_float4(
+        native_pinhole_center.x, native_pinhole_center.y, native_pinhole_step, 0.0f);
+    kcam->native_pinhole_forward = make_float4(native_pinhole_forward);
+    /* The centered world direction has unit camera-plane depth. */
+    kcam->dx = make_float4(
+        transform_direction(&cameratoworld, make_float3(native_pinhole_step, 0.0f, 0.0f)));
+    kcam->dy = make_float4(
+        transform_direction(&cameratoworld, make_float3(0.0f, native_pinhole_step, 0.0f)));
+  }
+
   /* Compensation for progressive rendering, so we use the same texture cache tiles
    * as for the full render resolution rather. */
   kcam->differential_scale = 0.5f * (width / float(full_width) + height / float(full_height));
@@ -663,7 +693,17 @@ float3 Camera::transform_full_raster_to_world(const float raster_x, const float 
     P = zero_float3();
     /* TODO(sergey): Aperture support? */
     P = transform_point(&cameratoworld, P);
-    D = normalize(transform_direction(&cameratoworld, D));
+    const float4 native_pinhole = kernel_camera.native_pinhole;
+    if (native_pinhole.z > 0.0f) {
+      const float3 offset = make_float3((raster_x - native_pinhole.x) * native_pinhole.z,
+                                        (raster_y - native_pinhole.y) * native_pinhole.z,
+                                        0.0f);
+      D = normalize(make_float3(kernel_camera.native_pinhole_forward) +
+                    transform_direction(&cameratoworld, offset));
+    }
+    else {
+      D = normalize(transform_direction(&cameratoworld, D));
+    }
     /* TODO(sergey): Clipping is conditional in kernel, and hence it could
      * be mistakes in here, currently leading to wrong camera-in-volume
      * detection.

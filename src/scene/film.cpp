@@ -172,6 +172,10 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_combined = PASS_UNUSED;
   kfilm->pass_depth = PASS_UNUSED;
   kfilm->pass_primary_hit_depth = PASS_UNUSED;
+  kfilm->pass_native_parent_position = PASS_UNUSED;
+  kfilm->pass_native_parent_normal = PASS_UNUSED;
+  kfilm->pass_native_parent_geometry = PASS_UNUSED;
+  kfilm->pass_native_parent_throughput = PASS_UNUSED;
   kfilm->pass_position = PASS_UNUSED;
   kfilm->pass_normal = PASS_UNUSED;
   kfilm->pass_roughness = PASS_UNUSED;
@@ -289,6 +293,18 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
       case PASS_PRIMARY_HIT_DEPTH:
         kfilm->pass_primary_hit_depth = kfilm->pass_stride;
+        break;
+      case PASS_NATIVE_PARENT_POSITION:
+        kfilm->pass_native_parent_position = kfilm->pass_stride;
+        break;
+      case PASS_NATIVE_PARENT_NORMAL:
+        kfilm->pass_native_parent_normal = kfilm->pass_stride;
+        break;
+      case PASS_NATIVE_PARENT_GEOMETRY:
+        kfilm->pass_native_parent_geometry = kfilm->pass_stride;
+        break;
+      case PASS_NATIVE_PARENT_THROUGHPUT:
+        kfilm->pass_native_parent_throughput = kfilm->pass_stride;
         break;
       case PASS_NORMAL:
         kfilm->pass_normal = kfilm->pass_stride;

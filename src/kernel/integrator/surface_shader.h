@@ -439,9 +439,14 @@ ccl_device_inline
 
 /* Randomly sample a BSSRDF or BSDF proportional to ShaderClosure.sample_weight. */
 const ccl_device_inline ccl_private ShaderClosure *surface_shader_bsdf_bssrdf_pick(
-    const ccl_private ShaderData *ccl_restrict sd, ccl_private float3 *rand_bsdf)
+    const ccl_private ShaderData *ccl_restrict sd,
+    ccl_private float3 *rand_bsdf,
+    ccl_private float *selection_probability = nullptr)
 {
   int sampled = 0;
+  if (selection_probability) {
+    *selection_probability = 1.0f;
+  }
 
   if (sd->num_closure > 1) {
     /* Pick a BSDF or based on sample weights. */
@@ -466,6 +471,9 @@ const ccl_device_inline ccl_private ShaderClosure *surface_shader_bsdf_bssrdf_pi
 
         if (r < next_sum) {
           sampled = i;
+          if (selection_probability) {
+            *selection_probability = sc->sample_weight / sum;
+          }
 
           /* Rescale to reuse for direction sample, to better preserve stratification. */
           (*rand_bsdf).z = (r - partial_sum) / sc->sample_weight;

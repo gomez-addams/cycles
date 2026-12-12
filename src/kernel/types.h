@@ -301,6 +301,9 @@ enum PathRayFlag : uint32_t {
 
   /* Path has associated wavelength. */
   PATH_RAY_SPECTRAL = (1U << 27U),
+
+  /* Last surface continuation used the authored native straight recursion budget. */
+  PATH_RAY_NATIVE_STRAIGHT = (1U << 28U),
 };
 
 // 8bit enum, just in case we need to move more variables in it
@@ -363,6 +366,7 @@ enum ClosureLabel {
   LABEL_SUBSURFACE_SCATTER = 256,
   LABEL_RAY_PORTAL = 512,
   LABEL_CACHE_MISS = 1024,
+  LABEL_NATIVE_BACKGROUND_FALLBACK = 2048,
 };
 
 /* Render Passes */
@@ -444,6 +448,10 @@ enum PassType {
   PASS_VOLUME_MAJORANT,
   PASS_VOLUME_MAJORANT_SAMPLE_COUNT,
   PASS_PRIMARY_HIT_DEPTH,
+  PASS_NATIVE_PARENT_POSITION,
+  PASS_NATIVE_PARENT_NORMAL,
+  PASS_NATIVE_PARENT_GEOMETRY,
+  PASS_NATIVE_PARENT_THROUGHPUT,
   PASS_CATEGORY_DATA_END = 63,
 
   /* Denoising passes */
@@ -1246,6 +1254,10 @@ struct KernelCamera {
   Transform cameratoworld;
   ProjectionTransform rastertocamera;
 
+  /* Native pinhole center in raster xy and step in z. A zero step disables it. */
+  float4 native_pinhole;
+  float4 native_pinhole_forward;
+
   /* differentials */
   float4 dx;
   float4 dy;
@@ -1419,6 +1431,10 @@ struct ccl_align(16) KernelData {
   uint max_closures;
   uint max_shaders;
   uint volume_stack_size;
+  uint native_global_volume_count;
+  int use_camera_native_fog_cones;
+  /* Zero disables the probe. A supplied native seed is stored plus one. */
+  int native_raydiosity_probe_seed;
 
   /* Always dynamic data members. */
   KernelCamera cam;
@@ -1452,11 +1468,100 @@ struct ccl_align(16) KernelData {
   int device_bvh, pad1;
 #  endif
 #endif
-  int pad2, pad3;
+  int use_camera_pixel_mask, use_camera_raster_offsets;
+  int use_raw_camera_sample_field;
+  int native_fog_disable_indirect;
 };
 static_assert_align(KernelData, 16);
 
 /* Kernel data structures. */
+
+enum NativeFogSampleStatus : uint8_t {
+  NATIVE_FOG_SAMPLE_INACTIVE = 0,
+  NATIVE_FOG_SAMPLE_START,
+  NATIVE_FOG_SAMPLE_TRACING,
+  NATIVE_FOG_SAMPLE_BLOCKED,
+  NATIVE_FOG_SAMPLE_BUFFER_PROBE,
+};
+
+enum NativeFogFlag : uint {
+  NATIVE_FOG_LOGARITHMIC = (1u << 0),
+  NATIVE_FOG_SURFACE_STACK = (1u << 1),
+  NATIVE_VOLUME_HAZE = (1u << 2),
+  NATIVE_VOLUME_CAST_SHADOWS = (1u << 3),
+  NATIVE_SHADOW_TWO_SIDED = (1u << 4),
+  NATIVE_FOG_SAMPLED = (1u << 5),
+  NATIVE_RAYDIOSITY_RECEIVER = (1u << 6),
+};
+/* Native Fog reflection records store ambient RGB, direct RGB, then positional tint RGB. */
+enum NativeFogReflectionLayout : uint {
+  NATIVE_FOG_NO_REFLECTION = ~0u,
+  NATIVE_FOG_DIRECT_OFFSET = 3,
+  NATIVE_FOG_POSITIONAL_TINT_OFFSET = 6,
+  NATIVE_FOG_REFLECTION_SIZE = 9,
+};
+
+/* Shared native Fog sampling settings and light records in native_volume_data. */
+enum NativeFogSamplingLayout : uint {
+  NATIVE_FOG_LIGHT_COUNT = 0,
+  NATIVE_FOG_SAMPLING_STEP_MULTIPLIER = 1,
+  NATIVE_FOG_SAMPLING_MAX_STEPS = 2,
+  NATIVE_FOG_SAMPLING_CONE_TANGENT = 3,
+  NATIVE_FOG_SAMPLING_CONE_BASE = 4,
+  NATIVE_FOG_SAMPLING_RAY_MIN_DISTANCE = 5,
+  NATIVE_FOG_SAMPLING_SHADOWS = 6,
+  NATIVE_FOG_SAMPLING_BUFFER_SOFTNESS = 7,
+  NATIVE_FOG_SAMPLING_BUFFER_GRID_SCALE = 8,
+  NATIVE_FOG_SAMPLING_BUFFER_ANGLE_SCALE = 9,
+  NATIVE_FOG_LIGHTS_START = 10,
+};
+enum NativeFogBufferTableLayout : uint {
+  NATIVE_FOG_BUFFER_ARCSIN_STEPS = 1024,
+  NATIVE_FOG_BUFFER_SINCOS_STEPS = 256,
+  NATIVE_FOG_BUFFER_SINCOS_OFFSET = 2 * NATIVE_FOG_BUFFER_ARCSIN_STEPS,
+  NATIVE_FOG_BUFFER_TABLE_SIZE = NATIVE_FOG_BUFFER_SINCOS_OFFSET + 4 * NATIVE_FOG_BUFFER_SINCOS_STEPS,
+};
+enum NativeFogLightLayout : uint {
+  NATIVE_FOG_LIGHT_POSITION = 0,
+  NATIVE_FOG_LIGHT_COLOR = 3,
+  NATIVE_FOG_LIGHT_INTENSITY = 6,
+  NATIVE_FOG_LIGHT_THRESHOLD = 7,
+  NATIVE_FOG_LIGHT_FREE_DISTANCE = 8,
+  NATIVE_FOG_LIGHT_ATTENUATION = 9,
+  NATIVE_FOG_LIGHT_LINEAR = 10,
+  NATIVE_FOG_LIGHT_DIRECTION = 11,
+  NATIVE_FOG_LIGHT_INNER = 14,
+  NATIVE_FOG_LIGHT_OUTER = 15,
+  NATIVE_FOG_LIGHT_CAST_SHADOWS = 16,
+  NATIVE_FOG_LIGHT_SHADOW_TRANSMISSION_THRESHOLD = 17,
+  NATIVE_FOG_LIGHT_BUFFER_INWARD = 18,
+  NATIVE_FOG_LIGHT_BUFFER_UPWARD = 21,
+  NATIVE_FOG_LIGHT_SIZE = 24,
+};
+
+/* Native Haze data stores a height plane followed by height, density and RGB per knot. */
+enum NativeHazeLayout : uint {
+  NATIVE_HAZE_PLANE_SIZE = 4,
+  NATIVE_HAZE_KNOT_SIZE = 5,
+};
+
+struct ccl_align(16) KernelNativeGlobalVolume {
+  union {
+    struct {
+      float density;
+      packed_float3 color;
+    } native_fog;
+    struct {
+      uint offset;
+      uint num_knots;
+    } native_haze;
+  };
+  float min_depth;
+  float max_depth;
+  uint native_fog_flags;
+  uint native_fog_reflection_offset;
+};
+static_assert_align(KernelNativeGlobalVolume, 16);
 
 struct KernelObject {
   Transform tfm;
@@ -1512,6 +1617,17 @@ struct KernelObject {
 
   float ao_distance;
 
+  union {
+    struct {
+      float density;
+      packed_float3 color;
+    } native_fog;
+    struct {
+      uint offset;
+      uint num_knots;
+    } native_haze;
+  };
+
   int lightgroup;
 
   uint visibility;
@@ -1520,8 +1636,12 @@ struct KernelObject {
   /* TODO: separate array to avoid memory overhead when not used. */
   uint64_t light_set_membership;
   uint receiver_light_set;
+  int glossy_path_light_set;
   uint64_t shadow_set_membership;
   uint blocker_shadow_set;
+  uint native_fog_flags;
+  float native_surface_transmission;
+  uint native_fog_reflection_offset;
 };
 static_assert_align(KernelObject, 16);
 
@@ -1573,7 +1693,8 @@ struct KernelSunLight {
   float half_inv_sin_half_angle;
   float pdf;
   float eval_fac;
-  float pad[3];
+  packed_float3 native_shadow_origin;
+  int has_native_shadow_origin;
 };
 
 struct KernelLight {

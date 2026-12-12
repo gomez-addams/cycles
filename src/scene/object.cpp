@@ -4,6 +4,9 @@
 
 #include "scene/object.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "device/device.h"
 #include "kernel/types.h"
 #include "scene/camera.h"
@@ -49,6 +52,7 @@ struct UpdateObjectTransformState {
 
   /* Motion offsets for each object. */
   array<uint> motion_offset;
+  array<uint> native_volume_offsets;
 
   /* Packed object arrays. Those will be filled in. */
   uint *object_flag;
@@ -104,8 +108,32 @@ NODE_DEFINE(Object)
 
   SOCKET_FLOAT(ao_distance, "AO Distance", 0.0f);
 
+  SOCKET_FLOAT(native_fog_density, "Native Fog Density", -1.0f);
+  SOCKET_COLOR(native_fog_color, "Native Fog Color", one_float3());
+  SOCKET_COLOR(native_fog_ambient, "Native Fog Ambient", zero_float3());
+  SOCKET_COLOR(native_fog_direct, "Native Fog Direct", zero_float3());
+  SOCKET_COLOR(native_fog_positional_tint, "Native Fog Positional Tint", zero_float3());
+  SOCKET_BOOLEAN(native_raydiosity_receiver, "Native Raydiosity Receiver", false);
+  SOCKET_BOOLEAN(native_fog_sampled, "Native Fog Sampled", false);
+  SOCKET_BOOLEAN(native_fog_logarithmic, "Native Fog Logarithmic", true);
+  SOCKET_BOOLEAN(native_fog_surface_stack, "Native Fog Surface Stack", true);
+  SOCKET_FLOAT_ARRAY(native_haze, "Native Haze", array<float>());
+  SOCKET_DEFINE(native_shadow_two_sided,
+                "Native Shadow Two-Sided",
+                -1,
+                int,
+                SocketType::INT,
+                SocketType::INTERNAL);
+  SOCKET_DEFINE(native_surface_transmission,
+                "Native Surface Transmission",
+                -1.0f,
+                float,
+                SocketType::FLOAT,
+                SocketType::INTERNAL);
+
   SOCKET_STRING(lightgroup, "Light Group", ustring());
   SOCKET_UINT(receiver_light_set, "Light Set Index", 0);
+  SOCKET_INT(glossy_path_light_set, "Glossy Path Light Set", -1);
   SOCKET_UINT64(light_set_membership, "Light Set Membership", LIGHT_LINK_MASK_ALL);
   SOCKET_UINT(blocker_shadow_set, "Shadow Set Index", 0);
   SOCKET_UINT64(shadow_set_membership, "Shadow Set Membership", LIGHT_LINK_MASK_ALL);
@@ -432,7 +460,7 @@ bool Object::usable_as_light() const
 
 bool Object::has_light_linking() const
 {
-  if (get_receiver_light_set()) {
+  if (get_receiver_light_set() || get_glossy_path_light_set() >= 0) {
     return true;
   }
 
@@ -595,9 +623,34 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
   kobject.motion_offset = 0;
   kobject.position_offset = ATTR_STD_NOT_FOUND;
   kobject.ao_distance = ob->ao_distance;
+  kobject.native_surface_transmission = ob->native_surface_transmission;
+  kobject.native_fog_flags = (ob->native_fog_logarithmic ? NATIVE_FOG_LOGARITHMIC : 0) |
+                             (ob->native_fog_sampled ? NATIVE_FOG_SAMPLED : 0) |
+                             (ob->native_fog_surface_stack ? NATIVE_FOG_SURFACE_STACK : 0) |
+                             (ob->native_shadow_two_sided == 1 ? NATIVE_SHADOW_TWO_SIDED : 0) |
+                             (ob->native_raydiosity_receiver ? NATIVE_RAYDIOSITY_RECEIVER : 0);
+  kobject.native_fog_reflection_offset = NATIVE_FOG_NO_REFLECTION;
+  if (ob->native_haze.empty()) {
+    kobject.native_fog.density = ob->native_fog_density;
+    kobject.native_fog.color = ob->native_fog_color;
+    if (!is_zero(ob->native_fog_ambient) || !is_zero(ob->native_fog_direct) ||
+        !is_zero(ob->native_fog_positional_tint))
+    {
+      kobject.native_fog_reflection_offset = state->native_volume_offsets[ob->index];
+    }
+  }
+  else {
+    kobject.native_fog_flags |= NATIVE_VOLUME_HAZE;
+    kobject.native_haze.offset = state->native_volume_offsets[ob->index];
+    kobject.native_haze.num_knots = (ob->native_haze.size() - NATIVE_HAZE_PLANE_SIZE) /
+                                   NATIVE_HAZE_KNOT_SIZE;
+  }
   kobject.receiver_light_set = ob->receiver_light_set >= LIGHT_LINK_SET_MAX ?
                                    0 :
                                    ob->receiver_light_set;
+  kobject.glossy_path_light_set =
+      (ob->glossy_path_light_set >= 0 && ob->glossy_path_light_set < LIGHT_LINK_SET_MAX) ?
+          ob->glossy_path_light_set : -1;
   kobject.light_set_membership = ob->light_set_membership;
   kobject.blocker_shadow_set = ob->blocker_shadow_set >= LIGHT_LINK_SET_MAX ?
                                    0 :
@@ -815,6 +868,167 @@ void ObjectManager::device_update_prim_offsets(Device * /*device*/,
   dscene->object_prim_offset.clear_modified();
 }
 
+/* The native Apple Silicon point-light buffer uses the interpolated SfFastMath tables
+ * for arcsine and sine/cosine. Build their float samples and slopes on the host from
+ * the same double grid, so the kernels never substitute device-specific trig functions. */
+static constexpr double native_fog_buffer_two_pi = 6.283185307179586476925286766559;
+
+static void device_write_native_fog_buffer_tables(float *data)
+{
+  const double arcsin_step = 2.0 / double(NATIVE_FOG_BUFFER_ARCSIN_STEPS);
+  float last = float(std::asin(-1.0));
+  for (uint i = 0; i < NATIVE_FOG_BUFFER_ARCSIN_STEPS; i++) {
+    const float next = float(std::asin(-1.0 + (i + 1) * arcsin_step));
+    *data++ = last;
+    *data++ = (next - last) * (1.0f / 64.0f);
+    last = next;
+  }
+
+  const double angle_step = native_fog_buffer_two_pi / double(NATIVE_FOG_BUFFER_SINCOS_STEPS);
+  double angle = 0.0;
+  float sine = 0.0f;
+  float cosine = 1.0f;
+  for (uint i = 0; i < NATIVE_FOG_BUFFER_SINCOS_STEPS; i++) {
+    angle += angle_step;
+    const float next_sine = std::sin(float(angle));
+    const float next_cosine = std::cos(float(angle));
+    *data++ = sine;
+    *data++ = cosine;
+    *data++ = (next_sine - sine) * (1.0f / 256.0f);
+    *data++ = (next_cosine - cosine) * (1.0f / 256.0f);
+    sine = next_sine;
+    cosine = next_cosine;
+  }
+}
+
+static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene,
+                                         array<uint> &object_volume_offsets)
+{
+  const Scene::NativeFogSampling &sampling = scene->native_fog_sampling;
+  const bool buffered = sampling.shadow_buffer_softness > 0.0f;
+  size_t data_size = scene->native_fog_lights.size() * NATIVE_FOG_LIGHT_SIZE;
+  if (buffered) {
+    data_size += NATIVE_FOG_BUFFER_TABLE_SIZE;
+  }
+  for (const Object *object : scene->objects) {
+    const auto &haze = object->get_native_haze();
+    if (!haze.empty()) {
+      data_size += haze.size();
+    }
+    else if (!is_zero(object->get_native_fog_ambient()) || !is_zero(object->get_native_fog_direct()) ||
+             !is_zero(object->get_native_fog_positional_tint()))
+    {
+      data_size += NATIVE_FOG_REFLECTION_SIZE;
+    }
+  }
+  for (const Scene::NativeGlobalVolume &entry : scene->native_global_volumes) {
+    if (!entry.haze.empty()) {
+      data_size += entry.haze.size();
+    }
+    else if (!is_zero(entry.fog_ambient) || !is_zero(entry.fog_direct) ||
+             !is_zero(entry.fog_positional_tint))
+    {
+      data_size += NATIVE_FOG_REFLECTION_SIZE;
+    }
+  }
+
+  uint offset = 0;
+  float *data = nullptr;
+  const auto write_rgb = [&](const float3 color) {
+    data[offset++] = color.x;
+    data[offset++] = color.y;
+    data[offset++] = color.z;
+  };
+  if (data_size != 0) {
+    object_volume_offsets.resize(scene->objects.size());
+    data = dscene->native_volume_data.alloc(data_size + NATIVE_FOG_LIGHTS_START);
+    data[offset++] = float(scene->native_fog_lights.size());
+    data[offset++] = sampling.step_multiplier;
+    data[offset++] = sampling.max_steps;
+    data[offset++] = sampling.cone_tangent;
+    data[offset++] = sampling.cone_base;
+    data[offset++] = sampling.ray_min_distance;
+    data[offset++] = float(sampling.shadows);
+    data[offset++] = sampling.shadow_buffer_softness;
+    const double angular_period = native_fog_buffer_two_pi * sampling.shadow_buffer_softness;
+    data[offset++] = buffered ? float(180.0 / angular_period) : 0.0f;
+    data[offset++] = float(angular_period / 180.0);
+    for (const Scene::NativeFogLight &light : scene->native_fog_lights) {
+      write_rgb(light.position);
+      write_rgb(light.color);
+      data[offset++] = light.intensity;
+      data[offset++] = light.threshold;
+      data[offset++] = light.free_distance;
+      data[offset++] = light.attenuation;
+      data[offset++] = float(light.linear);
+      write_rgb(light.direction);
+      data[offset++] = light.inner;
+      data[offset++] = light.outer;
+      data[offset++] = float(light.casts_shadows);
+      data[offset++] = light.shadow_transmission_threshold;
+      write_rgb(light.buffer_inward);
+      write_rgb(light.buffer_upward);
+    }
+    if (buffered) {
+      device_write_native_fog_buffer_tables(data + offset);
+      offset += NATIVE_FOG_BUFFER_TABLE_SIZE;
+    }
+    for (const Object *object : scene->objects) {
+      const array<float> &haze = object->get_native_haze();
+      object_volume_offsets[object->index] = offset;
+      if (!haze.empty()) {
+        std::copy(haze.begin(), haze.end(), data + offset);
+        offset += haze.size();
+      }
+      else if (!is_zero(object->get_native_fog_ambient()) ||
+               !is_zero(object->get_native_fog_direct()) ||
+               !is_zero(object->get_native_fog_positional_tint()))
+      {
+        write_rgb(object->get_native_fog_ambient());
+        write_rgb(object->get_native_fog_direct());
+        write_rgb(object->get_native_fog_positional_tint());
+      }
+    }
+  }
+
+  const size_t num_global = scene->native_global_volumes.size();
+  dscene->data.native_global_volume_count = num_global;
+  if (num_global != 0) {
+    KernelNativeGlobalVolume *volumes = dscene->native_global_volumes.alloc(num_global);
+    for (size_t i = 0; i < num_global; ++i) {
+      const Scene::NativeGlobalVolume &entry = scene->native_global_volumes[i];
+      volumes[i] = entry.volume;
+      volumes[i].native_fog_reflection_offset = NATIVE_FOG_NO_REFLECTION;
+      if (!entry.haze.empty()) {
+        volumes[i].native_haze.offset = offset;
+        volumes[i].native_haze.num_knots = (entry.haze.size() - NATIVE_HAZE_PLANE_SIZE) /
+                                          NATIVE_HAZE_KNOT_SIZE;
+        std::copy(entry.haze.begin(), entry.haze.end(), data + offset);
+        offset += entry.haze.size();
+      }
+      else if (!is_zero(entry.fog_ambient) || !is_zero(entry.fog_direct) ||
+               !is_zero(entry.fog_positional_tint))
+      {
+        volumes[i].native_fog_reflection_offset = offset;
+        write_rgb(entry.fog_ambient);
+        write_rgb(entry.fog_direct);
+        write_rgb(entry.fog_positional_tint);
+      }
+    }
+    dscene->native_global_volumes.copy_to_device();
+  }
+  else {
+    dscene->native_global_volumes.free();
+  }
+
+  if (data != nullptr) {
+    dscene->native_volume_data.copy_to_device();
+  }
+  else {
+    dscene->native_volume_data.free();
+  }
+}
+
 void ObjectManager::device_update_transforms(DeviceScene *dscene, Scene *scene, Progress &progress)
 {
   UpdateObjectTransformState state;
@@ -830,6 +1044,8 @@ void ObjectManager::device_update_transforms(DeviceScene *dscene, Scene *scene, 
   state.object_flag = dscene->object_flag.alloc(scene->objects.size());
   state.object_motion = nullptr;
   state.object_motion_pass = nullptr;
+
+  device_update_native_volumes(dscene, scene, state.native_volume_offsets);
 
   if (state.need_motion == Scene::MOTION_PASS ||
       state.need_motion == Scene::MOTION_PASS_INTERACTIVE)
@@ -935,6 +1151,8 @@ void ObjectManager::device_update(Device *device,
   device_free(device, dscene, false);
 
   if (scene->objects.empty()) {
+    array<uint> object_haze_offsets;
+    device_update_native_volumes(dscene, scene, object_haze_offsets);
     return;
   }
 
@@ -1256,6 +1474,8 @@ void ObjectManager::device_update_geom_offsets(Device * /*unused*/,
 void ObjectManager::device_free(Device * /*unused*/, DeviceScene *dscene, bool force_free)
 {
   dscene->objects.free_if_need_realloc(force_free);
+  dscene->native_global_volumes.free_if_need_realloc(force_free);
+  dscene->native_volume_data.free_if_need_realloc(force_free);
   dscene->object_motion_pass.free_if_need_realloc(force_free);
   dscene->object_motion.free_if_need_realloc(force_free);
   dscene->object_flag.free_if_need_realloc(force_free);

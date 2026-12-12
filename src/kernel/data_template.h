@@ -154,6 +154,11 @@ KERNEL_STRUCT_MEMBER(film, int, use_approximate_shadow_catcher)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_color)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_probability)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_avg_roughness)
+/* Native Raydiosity parent records. */
+KERNEL_STRUCT_MEMBER(film, int, pass_native_parent_position)
+KERNEL_STRUCT_MEMBER(film, int, pass_native_parent_normal)
+KERNEL_STRUCT_MEMBER(film, int, pass_native_parent_geometry)
+KERNEL_STRUCT_MEMBER(film, int, pass_native_parent_throughput)
 /* Padding. */
 KERNEL_STRUCT_MEMBER(film, int, pad1)
 KERNEL_STRUCT_END(KernelFilm)
@@ -237,7 +242,8 @@ KERNEL_STRUCT_MEMBER(integrator, int, use_surface_guiding)
 KERNEL_STRUCT_MEMBER(integrator, int, use_volume_guiding)
 KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_direct_light)
 KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_mis_weights)
-KERNEL_STRUCT_MEMBER(integrator, int, pad1)
+/* Reuse the padding before float2 to preserve host and Metal offsets. */
+KERNEL_STRUCT_MEMBER(integrator, int, native_surface_recursion_limit)
 
 KERNEL_STRUCT_MEMBER(integrator, float2, pixel_jitter)
 KERNEL_STRUCT_END(KernelIntegrator)

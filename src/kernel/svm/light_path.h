@@ -9,12 +9,16 @@
 
 CCL_NAMESPACE_BEGIN
 
-/* Light Path Node */
+/* Forward paths use an inherited glossy set or the last scattering object. */
 
 ccl_device_inline float svm_light_path_receiver_set(KernelGlobals kg, ConstIntegratorState state)
 {
 #ifdef __LIGHT_LINKING__
   if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_LINKING) {
+    const int inherited_set = INTEGRATOR_STATE(state, path, glossy_path_light_set);
+    if (inherited_set >= 0) {
+      return float(inherited_set);
+    }
     const int object = INTEGRATOR_STATE(state, path, mis_ray_object);
     if (object != OBJECT_NONE) {
       return float(kernel_data_fetch(objects, object).receiver_light_set);

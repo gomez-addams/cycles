@@ -7,6 +7,24 @@
 
 CCL_NAMESPACE_BEGIN
 
+ccl_device_forceinline float bvh_node_far_clip(const float tmax,
+                                               const float far_x,
+                                               const float far_y,
+                                               const float far_z)
+{
+#ifdef __NATIVE_METAL_ROBUST_BVH__
+  float far = min(far_x, min(far_y, far_z));
+  /* Keep near-tangent nodes visible to the primitive test. Check finiteness through
+   * the exponent bits because Metal kernels can be compiled with fast math. */
+  if ((__float_as_uint(far) & 0x7f800000u) != 0x7f800000u) {
+    far += fabsf(far) * (4.0f * FLT_EPSILON);
+  }
+  return min(tmax, far);
+#else
+  return min4(tmax, far_x, far_y, far_z);
+#endif
+}
+
 // TODO(sergey): Look into avoid use of full Transform and use 3x3 matrix and
 // 3-vector which might be faster.
 ccl_device_forceinline Transform bvh_unaligned_node_fetch_space(KernelGlobals kg,
@@ -47,7 +65,7 @@ ccl_device_forceinline int bvh_aligned_node_intersect(KernelGlobals kg,
   float c0loz = (node2.x - P.z) * idir.z;
   float c0hiz = (node2.z - P.z) * idir.z;
   float c0min = max4(tmin, min(c0lox, c0hix), min(c0loy, c0hiy), min(c0loz, c0hiz));
-  float c0max = min4(tmax, max(c0lox, c0hix), max(c0loy, c0hiy), max(c0loz, c0hiz));
+  float c0max = bvh_node_far_clip(tmax, max(c0lox, c0hix), max(c0loy, c0hiy), max(c0loz, c0hiz));
 
   float c1lox = (node0.y - P.x) * idir.x;
   float c1hix = (node0.w - P.x) * idir.x;
@@ -56,7 +74,7 @@ ccl_device_forceinline int bvh_aligned_node_intersect(KernelGlobals kg,
   float c1loz = (node2.y - P.z) * idir.z;
   float c1hiz = (node2.w - P.z) * idir.z;
   float c1min = max4(tmin, min(c1lox, c1hix), min(c1loy, c1hiy), min(c1loz, c1hiz));
-  float c1max = min4(tmax, max(c1lox, c1hix), max(c1loy, c1hiy), max(c1loz, c1hiz));
+  float c1max = bvh_node_far_clip(tmax, max(c1lox, c1hix), max(c1loy, c1hiy), max(c1loz, c1hiz));
 
   dist[0] = c0min;
   dist[1] = c1min;
@@ -92,7 +110,7 @@ ccl_device_forceinline bool bvh_unaligned_node_intersect_child(KernelGlobals kg,
   const float far_y = max(lower_xyz.y, upper_xyz.y);
   const float far_z = max(lower_xyz.z, upper_xyz.z);
   const float tnear = max4(tmin, near_x, near_y, near_z);
-  const float tfar = min4(tmax, far_x, far_y, far_z);
+  const float tfar = bvh_node_far_clip(tmax, far_x, far_y, far_z);
   *dist = tnear;
   return tnear <= tfar;
 }
