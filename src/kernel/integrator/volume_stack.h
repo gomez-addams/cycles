@@ -275,37 +275,6 @@ ccl_device_inline void native_fog_accumulate_reflection(KernelGlobals kg,
   }
 }
 
-template<const bool shadow>
-ccl_device_inline NativeFogTransmission native_object_volume_transmission(
-    KernelGlobals kg,
-    const ccl_global KernelObject &object,
-    const ccl_private Ray *ray,
-    const float start,
-    const float span,
-    ccl_private float3 *reflection = nullptr)
-{
-  if (span <= 0.0f || (shadow && !(object.visibility & PATH_RAY_VISIBILITY_SHADOW))) {
-    return {one_spectrum(), 1.0f};
-  }
-  if (object.native_fog_flags & NATIVE_VOLUME_HAZE) {
-    return native_haze_transmission(
-        kg, object.native_haze.offset, object.native_haze.num_knots, ray, start, span);
-  }
-  if constexpr (!shadow) {
-    native_fog_accumulate_reflection(kg,
-                                     object.native_fog_reflection_offset,
-                                     object.native_fog.density,
-                                     object.native_fog_flags,
-                                     span,
-                                     span,
-                                     ray,
-                                     start,
-                                     reflection);
-  }
-  return native_fog_span_transmission(
-      object.native_fog.density, object.native_fog.color, object.native_fog_flags, span);
-}
-
 ccl_device NativeFogTransmission native_mist_transmission(
     KernelGlobals kg,
     const ccl_global KernelNativeGlobalVolume &volume,
@@ -338,6 +307,42 @@ ccl_device NativeFogTransmission native_mist_transmission(
     }
   }
   return result;
+}
+
+template<const bool shadow>
+ccl_device_inline NativeFogTransmission native_object_volume_transmission(
+    KernelGlobals kg,
+    const ccl_global KernelObject &object,
+    const ccl_private Ray *ray,
+    const float start,
+    const float span,
+    ccl_private float3 *reflection = nullptr)
+{
+  if (span <= 0.0f || (shadow && !(object.visibility & PATH_RAY_VISIBILITY_SHADOW))) {
+    return {one_spectrum(), 1.0f};
+  }
+  if (object.native_fog_flags & NATIVE_VOLUME_MIST) {
+    const ccl_global KernelNativeGlobalVolume &mist =
+        kernel_data_fetch(native_global_volumes, object.native_mist.index);
+    return native_mist_transmission(kg, mist, ray, start, 0.0f, span);
+  }
+  if (object.native_fog_flags & NATIVE_VOLUME_HAZE) {
+    return native_haze_transmission(
+        kg, object.native_haze.offset, object.native_haze.num_knots, ray, start, span);
+  }
+  if constexpr (!shadow) {
+    native_fog_accumulate_reflection(kg,
+                                     object.native_fog_reflection_offset,
+                                     object.native_fog.density,
+                                     object.native_fog_flags,
+                                     span,
+                                     span,
+                                     ray,
+                                     start,
+                                     reflection);
+  }
+  return native_fog_span_transmission(
+      object.native_fog.density, object.native_fog.color, object.native_fog_flags, span);
 }
 
 template<const bool shadow = false>

@@ -790,7 +790,7 @@ ccl_device_forceinline int integrate_surface_volume_only_bounce(KernelGlobals kg
       (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG))
   {
     const ccl_global KernelObject &object = kernel_data_fetch(objects, sd->object);
-    const bool native_boundary = (object.native_fog_flags & NATIVE_VOLUME_HAZE) ||
+    const bool native_boundary = (object.native_fog_flags & (NATIVE_VOLUME_HAZE | NATIVE_VOLUME_MIST)) ||
                                  object.native_fog.density >= 0.0f;
     /* The native volume-only fallback has a minimum budget of 32. */
     if (native_boundary && path_state_native_surface_recursion(state) >= max(native_limit, 32)) {

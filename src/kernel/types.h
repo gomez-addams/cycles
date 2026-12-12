@@ -1659,6 +1659,9 @@ struct KernelObject {
       uint offset;
       uint num_knots;
     } native_haze;
+    struct {
+      uint index;
+    } native_mist;
   };
 
   int lightgroup;

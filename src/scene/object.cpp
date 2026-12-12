@@ -630,7 +630,11 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
                              (ob->native_shadow_two_sided == 1 ? NATIVE_SHADOW_TWO_SIDED : 0) |
                              (ob->native_raydiosity_receiver ? NATIVE_RAYDIOSITY_RECEIVER : 0);
   kobject.native_fog_reflection_offset = NATIVE_FOG_NO_REFLECTION;
-  if (ob->native_haze.empty()) {
+  if (ob->native_bounded_mist) {
+    kobject.native_fog_flags |= NATIVE_VOLUME_MIST;
+    kobject.native_mist.index = state->native_volume_offsets[ob->index];
+  }
+  else if (ob->native_haze.empty()) {
     kobject.native_fog.density = ob->native_fog_density;
     kobject.native_fog.color = ob->native_fog_color;
     if (!is_zero(ob->native_fog_ambient) || !is_zero(ob->native_fog_direct) ||
@@ -921,6 +925,11 @@ static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene
       data_size += NATIVE_FOG_REFLECTION_SIZE;
     }
   }
+  for (const Object *object : scene->objects) {
+    if (object->native_bounded_mist) {
+      data_size += object->native_bounded_mist->mist.size();
+    }
+  }
   for (const Scene::NativeGlobalVolume &entry : scene->native_global_volumes) {
     if (!entry.mist.empty()) {
       data_size += entry.mist.size();
@@ -996,8 +1005,12 @@ static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene
 
   const size_t num_global = scene->native_global_volumes.size();
   dscene->data.native_global_volume_count = num_global;
-  if (num_global != 0) {
-    KernelNativeGlobalVolume *volumes = dscene->native_global_volumes.alloc(num_global);
+  size_t num_bounded = 0;
+  for (const Object *object : scene->objects) {
+    num_bounded += bool(object->native_bounded_mist);
+  }
+  if (num_global + num_bounded != 0) {
+    KernelNativeGlobalVolume *volumes = dscene->native_global_volumes.alloc(num_global + num_bounded);
     for (size_t i = 0; i < num_global; ++i) {
       const Scene::NativeGlobalVolume &entry = scene->native_global_volumes[i];
       volumes[i] = entry.volume;
@@ -1022,6 +1035,19 @@ static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene
         write_rgb(entry.fog_direct);
         write_rgb(entry.fog_positional_tint);
       }
+    }
+    size_t volume_index = num_global;
+    for (const Object *object : scene->objects) {
+      if (!object->native_bounded_mist) {
+        continue;
+      }
+      object_volume_offsets[object->index] = uint(volume_index);
+      const Scene::NativeGlobalVolume &entry = *object->native_bounded_mist;
+      volumes[volume_index] = entry.volume;
+      volumes[volume_index].native_mist.offset = offset;
+      std::copy(entry.mist.begin(), entry.mist.end(), data + offset);
+      offset += entry.mist.size();
+      volume_index++;
     }
     dscene->native_global_volumes.copy_to_device();
   }
