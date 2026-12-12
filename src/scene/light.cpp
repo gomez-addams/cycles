@@ -153,6 +153,7 @@ void PointLight::copy_to_kernel(KernelLight *klight,
   klight->spot.radius = radius;
   klight->spot.eval_fac = eval_fac;
   klight->spot.is_sphere = is_sphere && radius != 0.0f;
+  klight->spot.normalize = normalize;
 
   Light::copy_to_kernel(klight, scene, object, shader_flags);
 }

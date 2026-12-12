@@ -78,6 +78,10 @@ NODE_DEFINE(Shader)
 
   SOCKET_INT(pass_id, "Pass ID", 0);
 
+  SOCKET_COLOR(native_specular_color, "Native Specular Color", zero_float3());
+  SOCKET_VECTOR(native_specular_smoothness, "Native Specular Smoothness", zero_float3());
+  SOCKET_VECTOR(native_specular_weights, "Native Specular Weights", zero_float3());
+
   return type;
 }
 
@@ -701,6 +705,23 @@ void ShaderManager::device_update_common(Device * /*device*/,
     if (shader->has_dispersion) {
       flag |= SD_REQUIRES_WAVELENGTH;
     }
+
+    const float3 specular_color = shader->get_native_specular_color();
+    const float3 smoothness = shader->get_native_specular_smoothness();
+    const float3 weights = shader->get_native_specular_weights();
+    if (!is_zero(specular_color) && isfinite_safe(specular_color) &&
+        isfinite_safe(smoothness) && smoothness.x >= 0.0f && smoothness.y >= 0.0f &&
+        isfinite_safe(weights))
+    {
+      flag |= SD_HAS_NATIVE_SPECULAR;
+    }
+    kshader->native_specular_color[0] = specular_color.x;
+    kshader->native_specular_color[1] = specular_color.y;
+    kshader->native_specular_color[2] = specular_color.z;
+    kshader->native_specular_exponent1 = floorf(smoothness.x * 0.5f);
+    kshader->native_specular_exponent2 = floorf(smoothness.y * 0.5f);
+    kshader->native_specular_weight1 = weights.x;
+    kshader->native_specular_weight2 = weights.y;
 
     const uint32_t cryptomatte_id = util_murmur_hash3(
         shader->name.c_str(), shader->name.length(), 0);

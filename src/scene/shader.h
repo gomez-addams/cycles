@@ -77,6 +77,10 @@ class Shader : public Node {
 
   NODE_SOCKET_API(int, pass_id)
 
+  NODE_SOCKET_API(float3, native_specular_color)
+  NODE_SOCKET_API(float3, native_specular_smoothness)
+  NODE_SOCKET_API(float3, native_specular_weights)
+
   /* sampling */
   NODE_SOCKET_API(EmissionSampling, emission_sampling_method)
   NODE_SOCKET_API(bool, use_transparent_shadow)

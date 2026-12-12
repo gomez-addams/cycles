@@ -985,6 +985,8 @@ enum ShaderRuntimeFlag {
 
 /* Shader flags that are set after compiling the shaders. */
 enum ShaderDataFlag {
+  /* Has a direct-only highlight from analytic lights. */
+  SD_HAS_NATIVE_SPECULAR = (1 << 11),
   /* If the shader is wavelength-dependent. */
   SD_REQUIRES_WAVELENGTH = (1 << 12),
   /* If Light Path Node is present in the shader graph. */
@@ -1671,6 +1673,7 @@ struct KernelSpotLight {
   float cos_half_larger_spread;
   /* Distance from the apex of the smallest enclosing cone of the light spread to light center. */
   float ray_segment_dp;
+  int normalize;
 };
 
 /* PointLight is SpotLight with only radius and invarea being used. */
@@ -1855,6 +1858,13 @@ struct KernelShader {
   int flags;
   int pass_id;
   int pad2, pad3;
+
+  float native_specular_color[3];
+  float native_specular_exponent1;
+  float native_specular_exponent2;
+  float native_specular_weight1;
+  float native_specular_weight2;
+  int pad4;
 };
 static_assert_align(KernelShader, 16);
 

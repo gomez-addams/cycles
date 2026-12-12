@@ -312,6 +312,57 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
   return shadow_state;
 }
 
+ccl_device_inline Spectrum integrate_surface_native_specular(KernelGlobals kg,
+                                                              ccl_private const ShaderData *sd,
+                                                              ccl_private const LightSample *ls)
+{
+  if ((ls->shader & SHADER_EXCLUDE_GLOSSY) ||
+      (ls->type != LIGHT_SUN && ls->type != LIGHT_POINT && ls->type != LIGHT_SPOT))
+  {
+    return zero_spectrum();
+  }
+
+  /* Evaluate the highlight at the light's center direction while sampling the emitter for
+   * shadow visibility. */
+  const ccl_global KernelLight &light = kernel_data_fetch(lights, ls->prim);
+  const bool is_sun = ls->type == LIGHT_SUN;
+  const float3 light_offset = is_sun ? -light.co : light.co - sd->P;
+  const float3 light_direction = is_sun ? light_offset : safe_normalize(light_offset);
+  if (dot(sd->N, light_direction) <= 0.0f) {
+    return zero_spectrum();
+  }
+
+  const float3 half_vector = sd->wi + light_direction;
+  const float normal_half = dot(sd->N, half_vector);
+  if (normal_half <= 0.0f) {
+    return zero_spectrum();
+  }
+
+  const ccl_global KernelShader &shader = kernel_data_fetch(shaders, (sd->shader & SHADER_MASK));
+  const float x = saturatef(normal_half * normal_half / len_squared(half_vector));
+  float lobe = (shader.native_specular_exponent1 == 0.0f) ?
+                   1.0f :
+                   powf(x, shader.native_specular_exponent1);
+  if (shader.native_specular_weight2 != 0.0f) {
+    const float second = (shader.native_specular_exponent2 == 0.0f) ?
+                             1.0f :
+                             powf(x, shader.native_specular_exponent2);
+    lobe = lobe * shader.native_specular_weight1 + second * shader.native_specular_weight2;
+  }
+  const float3 color = make_float3(shader.native_specular_color[0],
+                                  shader.native_specular_color[1],
+                                  shader.native_specular_color[2]);
+
+  float light_weight = ls->eval_fac / ls->pdf;
+  if (!is_sun && !light.spot.is_sphere && !light.spot.normalize && light.spot.radius > 0.0f) {
+    /* Remove the disk's projected cosine. The light shader cancels the inverse-square factor
+     * using the sampled distance, leaving uniform disk visibility and light selection. */
+    const float area = M_PI_F * sqr(light.spot.radius);
+    light_weight = ls->eval_fac * area / (ls->pdf_selection * sqr(ls->t));
+  }
+  return rgb_to_spectrum(color) * (lobe * M_1_PI_F * light_weight);
+}
+
 /* Path tracing: sample point on light and evaluate light shader, then
  * queue shadow ray to be traced. */
 template<uint64_t node_feature_mask>
@@ -331,7 +382,14 @@ ccl_device
                                                     const ccl_private RNGState *rng_state)
 {
   /* Test if there is a light or BSDF that needs direct light. */
-  if (!(kernel_data.integrator.use_direct_light && (sd->runtime_flag & SR_BSDF_HAS_EVAL))) {
+  const bool has_native_specular =
+      (sd->shader_flag & SD_HAS_NATIVE_SPECULAR) &&
+      !((INTEGRATOR_STATE(state, path, visibility) & PATH_RAY_VISIBILITY_CAMERA) &&
+        (kernel_data.integrator.filter_closures &
+         (FILTER_CLOSURE_DIRECT_LIGHT | FILTER_CLOSURE_GLOSSY)));
+  if (!(kernel_data.integrator.use_direct_light &&
+        ((sd->runtime_flag & SR_BSDF_HAS_EVAL) || has_native_specular)))
+  {
     return SHADER_EVAL_EMPTY;
   }
 
@@ -443,7 +501,15 @@ ccl_device
 #endif /* __MNEE__ */
   {
     const float mis_weight = light_sample_mis_weight_nee(kg, ls.pdf, bsdf_pdf);
-    bsdf_eval_mul(&bsdf_eval, light_shader_eval * ls.eval_fac / ls.pdf * mis_weight);
+    const Spectrum light_weight = light_shader_eval * ls.eval_fac / ls.pdf;
+    bsdf_eval_mul(&bsdf_eval, light_weight * mis_weight);
+
+    if (has_native_specular) {
+      /* This lobe is sampled only by next-event estimation. */
+      const Spectrum specular = integrate_surface_native_specular(kg, sd, &ls) * light_shader_eval;
+      bsdf_eval.glossy += specular;
+      bsdf_eval.sum += specular;
+    }
 
     /* Path termination for constant light shader. */
     if (is_constant_light_shader && !(kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_TREE)) {
