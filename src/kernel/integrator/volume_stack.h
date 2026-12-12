@@ -175,6 +175,12 @@ ccl_device_inline float3 native_fog_light_illumination(KernelGlobals kg,
     return zero_float3();
   }
 
+  float intensity = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_INTENSITY);
+  const float threshold = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_THRESHOLD);
+  if (!(fabsf(intensity) > threshold)) {
+    return zero_float3();
+  }
+
   const float attenuation = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_ATTENUATION);
   const float free_distance = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_FREE_DISTANCE);
   const bool linear = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_LINEAR) != 0.0f;
@@ -203,10 +209,8 @@ ccl_device_inline float3 native_fog_light_illumination(KernelGlobals kg,
     }
   }
 
-  float intensity = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_INTENSITY);
   if (factor < 1.0f) {
     intensity *= factor;
-    const float threshold = kernel_data_fetch(native_volume_data, offset + NATIVE_FOG_LIGHT_THRESHOLD);
     if (!(fabsf(intensity) > threshold)) {
       return zero_float3();
     }
