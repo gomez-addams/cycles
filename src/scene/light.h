@@ -104,6 +104,8 @@ class PointLight : public Light {
 
   NODE_SOCKET_API(float, radius)
   NODE_SOCKET_API(bool, is_sphere)
+  NODE_SOCKET_API(float, native_surface_diffuse_gain)
+  NODE_SOCKET_API(float, native_surface_specular_gain)
 };
 
 class SpotLight : public PointLight {

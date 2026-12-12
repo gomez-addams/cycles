@@ -119,6 +119,8 @@ NODE_DEFINE(PointLight)
 
   SOCKET_FLOAT(radius, "Radius", 0.0f);
   SOCKET_BOOLEAN(is_sphere, "Is Sphere", true);
+  SOCKET_FLOAT(native_surface_diffuse_gain, "Native Surface Diffuse Gain", 1.0f);
+  SOCKET_FLOAT(native_surface_specular_gain, "Native Surface Specular Gain", 1.0f);
 
   return type;
 }
@@ -154,6 +156,8 @@ void PointLight::copy_to_kernel(KernelLight *klight,
   klight->spot.eval_fac = eval_fac;
   klight->spot.is_sphere = is_sphere && radius != 0.0f;
   klight->spot.normalize = normalize;
+  klight->spot.native_surface_diffuse_gain = native_surface_diffuse_gain;
+  klight->spot.native_surface_specular_gain = native_surface_specular_gain;
 
   Light::copy_to_kernel(klight, scene, object, shader_flags);
 }

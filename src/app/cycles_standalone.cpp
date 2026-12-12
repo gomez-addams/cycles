@@ -898,6 +898,7 @@ static void options_parse(const int argc, const char **argv)
     printf("Shader: native_direct_specular\n");
     printf("Camera: native_pinhole_projection\n");
     printf("Camera: panorama_world_stereo\n");
+    printf("Light: native_surface_lobe_gains\n");
     printf("Output: depth_exr\n");
     printf("Output: cycles_field_input_v2\n");
     printf("Input: camera_mask\n");

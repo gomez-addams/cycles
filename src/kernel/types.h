@@ -1675,6 +1675,9 @@ struct KernelSpotLight {
   /* Distance from the apex of the smallest enclosing cone of the light spread to light center. */
   float ray_segment_dp;
   int normalize;
+  float native_surface_diffuse_gain;
+  float native_surface_specular_gain;
+  float pad[2];
 };
 
 /* PointLight is SpotLight with only radius and invarea being used. */

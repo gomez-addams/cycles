@@ -484,6 +484,18 @@ ccl_device
   const float bsdf_pdf = surface_shader_bsdf_eval(
       kg, state, sd, ls.D, &bsdf_eval, ls.shader, avg_roughness_squared);
 
+  float native_specular_gain = 1.0f;
+  if (ls.type == LIGHT_POINT || ls.type == LIGHT_SPOT) {
+    const ccl_global KernelLight &light = kernel_data_fetch(lights, ls.prim);
+    const float diffuse_gain = light.spot.native_surface_diffuse_gain;
+    native_specular_gain = light.spot.native_surface_specular_gain;
+    if (diffuse_gain != 1.0f) {
+      const Spectrum scaled_diffuse = bsdf_eval.diffuse * diffuse_gain;
+      bsdf_eval.sum += scaled_diffuse - bsdf_eval.diffuse;
+      bsdf_eval.diffuse = scaled_diffuse;
+    }
+  }
+
   Ray ray ccl_optional_struct_init;
 
 #ifdef __MNEE__
@@ -506,7 +518,8 @@ ccl_device
 
     if (has_native_specular) {
       /* This lobe is sampled only by next-event estimation. */
-      const Spectrum specular = integrate_surface_native_specular(kg, sd, &ls) * light_shader_eval;
+      const Spectrum specular = integrate_surface_native_specular(kg, sd, &ls) * light_shader_eval *
+                                native_specular_gain;
       bsdf_eval.glossy += specular;
       bsdf_eval.sum += specular;
     }
