@@ -6,6 +6,8 @@
 
 KERNEL_STRUCT_BEGIN(shadow_path)
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_span_start, KERNEL_FEATURE_NATIVE_FOG)
+KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_shadow_through_color, KERNEL_FEATURE_NATIVE_SHADOW_THROUGH)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_shadow_through_threshold, KERNEL_FEATURE_NATIVE_SHADOW_THROUGH)
 /* Self-contained sampled native Fog work item. Retained between shadow candidates. */
 KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, native_fog_sample_status, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, native_fog_buffer_corner, KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER)

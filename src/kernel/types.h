@@ -1698,6 +1698,8 @@ struct KernelSunLight {
   float eval_fac;
   packed_float3 native_shadow_origin;
   int has_native_shadow_origin;
+  packed_float3 native_shadow_through_color;
+  float native_shadow_through_threshold;
 };
 
 struct KernelLight {

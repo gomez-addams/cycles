@@ -937,6 +937,7 @@ static void options_parse(const int argc, const char **argv)
       printf("Integrator: native_balanced_suns_arbitrary_count\n");
       printf("XML: native_haze\n");
       printf("XML: native_global_volume\n");
+    printf("XML: native_directional_shadow_through_threshold\n");
       printf("XML: native_global_shadow_sidedness\n");
       printf("XML: native_mixed_volumes\n");
       printf("Output: cycles_field_input_v3_straight\n");

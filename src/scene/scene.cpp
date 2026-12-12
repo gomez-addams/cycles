@@ -657,6 +657,11 @@ void Scene::update_kernel_features()
       if (light->get_use_caustics()) {
         has_caustics_light = true;
       }
+      if (!native_global_volumes.empty() && light->get_light_type() == LIGHT_SUN &&
+          static_cast<const SunLight *>(light)->get_native_shadow_through_threshold() >= 0.0f)
+      {
+        kernel_features |= KERNEL_FEATURE_NATIVE_SHADOW_THROUGH;
+      }
     }
     if (object->has_light_linking()) {
       kernel_features |= KERNEL_FEATURE_LIGHT_LINKING;

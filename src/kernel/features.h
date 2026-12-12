@@ -96,6 +96,8 @@ CCL_NAMESPACE_BEGIN
 /* Native volume shadow-buffer grid probes. */
 #define KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER (1ULL << 37ULL)
 #define KERNEL_FEATURE_NATIVE_BALANCED_SUNS (1ULL << 38ULL)
+/* Independent light color for the native shadow-through cutoff. */
+#define KERNEL_FEATURE_NATIVE_SHADOW_THROUGH (1ULL << 39ULL)
 
 /* Shader node feature mask, to specialize shader evaluation for kernels. */
 

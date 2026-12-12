@@ -286,6 +286,8 @@ NODE_DEFINE(SunLight)
   SOCKET_FLOAT(angle, "Angle", 0.0f);
   SOCKET_POINT(native_shadow_origin, "Native Shadow Origin", zero_float3());
   SOCKET_BOOLEAN(has_native_shadow_origin, "Has Native Shadow Origin", false);
+  SOCKET_VECTOR(native_shadow_through_color, "Native Shadow Through Color", zero_float3());
+  SOCKET_FLOAT(native_shadow_through_threshold, "Native Shadow Through Threshold", -1.0f);
 
   return type;
 }
@@ -321,6 +323,8 @@ void SunLight::copy_to_kernel(KernelLight *klight, const Scene *scene, const Obj
                                                                0.5f / sinf(0.5f * half_angle);
   klight->sun.native_shadow_origin = native_shadow_origin;
   klight->sun.has_native_shadow_origin = has_native_shadow_origin;
+  klight->sun.native_shadow_through_color = native_shadow_through_color;
+  klight->sun.native_shadow_through_threshold = native_shadow_through_threshold;
 
   Light::copy_to_kernel(klight, scene, object, shader_flags);
 }

@@ -850,6 +850,24 @@ static void xml_read_light(XMLReadState &state, const xml_node node)
   }
 
   const auto shadow_origin = node.attribute("native_shadow_origin");
+  const auto shadow_through_color = node.attribute("native_shadow_through_color");
+  const auto shadow_through_threshold = node.attribute("native_shadow_through_threshold");
+  float3 through_color = zero_float3();
+  float through_threshold = -1.0f;
+  if (shadow_through_color || shadow_through_threshold) {
+    if (light_type != "sun" || !shadow_origin || !shadow_through_color || !shadow_through_threshold) {
+      throw std::invalid_argument(
+          "Native shadow-through cutoff requires a sun shadow origin, RGB and threshold.");
+    }
+    through_color = xml_read_native_fog_vector(
+        shadow_through_color, true, "Native shadow-through cutoff requires finite RGB.");
+    const char *start = shadow_through_threshold.value();
+    char *end = nullptr;
+    through_threshold = std::strtof(start, &end);
+    if (end == start || *end != '\0' || !std::isfinite(through_threshold) || through_threshold < 0.0f) {
+      throw std::invalid_argument("Native shadow-through cutoff requires a finite nonnegative threshold.");
+    }
+  }
   float3 world_shadow_origin = zero_float3();
   if (shadow_origin) {
     if (light_type != "sun") {
@@ -911,6 +929,11 @@ static void xml_read_light(XMLReadState &state, const xml_node node)
     /* The native origin is already in world space. Its presence implies validity. */
     sun->set_has_native_shadow_origin(bool(shadow_origin));
     sun->set_native_shadow_origin(world_shadow_origin);
+    if (shadow_through_threshold && sun->get_angle() != 0.0f) {
+      throw std::invalid_argument("Native shadow-through cutoff requires a hard directional light.");
+    }
+    sun->set_native_shadow_through_color(through_color);
+    sun->set_native_shadow_through_threshold(through_threshold);
   }
 }
 

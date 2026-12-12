@@ -548,6 +548,16 @@ ccl_device
       mnee_vertex_count,
       is_constant_light_shader);
 
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) &&
+      ls.type == LIGHT_SUN && ray.tmin < ray.tmax)
+  {
+    const ccl_global KernelLight &light = kernel_data_fetch(lights, ls.prim);
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_shadow_through_color) =
+        light.sun.native_shadow_through_color;
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_shadow_through_threshold) =
+        light.sun.native_shadow_through_threshold;
+  }
+
   if (is_transmission) {
 #ifdef __VOLUME__
     volume_stack_enter_exit<true>(kg, shadow_state, sd);

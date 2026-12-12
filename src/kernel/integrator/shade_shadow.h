@@ -90,6 +90,22 @@ ccl_device_inline float native_shadow_span_start(const IntegratorShadowState sta
   return (hit == 0) ? INTEGRATOR_STATE(state, shadow_path, native_fog_span_start) :
                       INTEGRATOR_STATE_ARRAY(state, shadow_isect, hit - 1, t);
 }
+
+ccl_device_inline bool native_shadow_through_transmit(KernelGlobals kg,
+                                                     IntegratorShadowState state,
+                                                     const Spectrum transmission)
+{
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) {
+    const float threshold = INTEGRATOR_STATE(state, shadow_path, native_shadow_through_threshold);
+    if (threshold >= 0.0f) {
+      const float3 color = float3(INTEGRATOR_STATE(state, shadow_path, native_shadow_through_color)) *
+                           spectrum_to_rgb(transmission);
+      INTEGRATOR_STATE_WRITE(state, shadow_path, native_shadow_through_color) = color;
+      return native_fog_shadow_above_threshold(color, threshold);
+    }
+  }
+  return true;
+}
 #  endif
 
 ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shadow(
@@ -132,7 +148,16 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
     }
   }
 
+  /* Compute the surface transfer before the volume test to keep cutoff ordering independent of
+   * receiver throughput. */
+  const Spectrum transparency = surface_shader_transparency(shadow_sd);
 #  ifdef __VOLUME__
+  if (!(shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME) &&
+      !native_shadow_through_transmit(kg, state, transparency))
+  {
+    return TRANSPARENT_SHADOW_EVAL_OPAQUE;
+  }
+
   if (native_fog_sample_active(kg, state)) {
     /* Native volume-light rays keep the source stack but skip medium transmission. */
   }
@@ -163,6 +188,11 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
             kg, volume, &ray, start, isect.t - start);
       }
       INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) *= transmission.color;
+      if ((!outgoing || (shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME)) &&
+          !native_shadow_through_transmit(kg, state, transmission.color))
+      {
+        return TRANSPARENT_SHADOW_EVAL_OPAQUE;
+      }
     }
     /* Ordinary native transparent shadow hits retain their incoming medium. */
   }
@@ -176,8 +206,6 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
     return TRANSPARENT_SHADOW_EVAL_OPAQUE;
   }
 
-  /* Compute transparency from closures. */
-  const Spectrum transparency = surface_shader_transparency(shadow_sd);
   const Spectrum throughput = INTEGRATOR_STATE(state, shadow_path, throughput) * transparency;
 
   if (is_zero(throughput)) {
@@ -289,6 +317,7 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_shadow(
         const float start = native_shadow_span_start(state, hit);
         if (start != FLT_MAX) {
           const float span = min(ray.tmax - start, 1.0e6f);
+          /* A native miss keeps its filtered light even below the hit cutoff. */
           INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) *=
               native_global_volume_transmission<true>(kg, &ray, start, span, 0.0f).color;
         }
