@@ -23,6 +23,7 @@ KERNEL_DATA_ARRAY(float2, prim_time)
 
 /* objects */
 KERNEL_DATA_ARRAY(KernelObject, objects)
+KERNEL_DATA_ARRAY(KernelNativePlane, native_planes)
 KERNEL_DATA_ARRAY(KernelNativeGlobalVolume, native_global_volumes)
 KERNEL_DATA_ARRAY(float, native_volume_data)
 KERNEL_DATA_ARRAY(Transform, object_motion_pass)

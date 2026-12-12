@@ -110,6 +110,9 @@ ccl_device_inline T primitive_volume_attribute(KernelGlobals kg,
 
 ccl_device_forceinline float3 primitive_uv(KernelGlobals kg, const ccl_private ShaderData *sd)
 {
+  if (sd->type == PRIMITIVE_NATIVE_PLANE) {
+    return make_float3(sd->u, sd->v, 1.0f);
+  }
   const AttributeDescriptor desc = find_attribute(kg, sd, ATTR_STD_UV);
 
   if (!is_attribute_found(desc)) {

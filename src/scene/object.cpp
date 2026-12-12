@@ -314,8 +314,8 @@ int Object::motion_step(const float time) const
 
 bool Object::is_traceable() const
 {
-  /* Not supported for lights yet. */
-  if (geometry->is_light()) {
+  /* Analytic planes are tested outside the finite BVH. */
+  if (geometry->is_light() || is_native_plane) {
     return false;
   }
   /* Mesh itself can be empty,can skip all such objects. */
@@ -1106,6 +1106,28 @@ void ObjectManager::device_update_transforms(DeviceScene *dscene, Scene *scene, 
   }
 
   dscene->objects.copy_to_device_if_modified();
+  size_t num_native_planes = 0;
+  for (const Object *object : scene->objects) {
+    num_native_planes += object->is_native_plane;
+  }
+  dscene->data.bvh.num_native_planes = int(num_native_planes);
+  if (num_native_planes) {
+    KernelNativePlane *planes = dscene->native_planes.alloc(num_native_planes);
+    for (const Object *object : scene->objects) {
+      if (object->is_native_plane) {
+        const Shader *shader = static_cast<Shader *>(object->geometry->get_used_shaders()[0]);
+        *planes++ = {object->native_plane_altitude,
+                     object->native_plane_uv_scale.x,
+                     object->native_plane_uv_scale.y,
+                     object->index,
+                     scene->shader_manager->get_shader_id(shader)};
+      }
+    }
+    dscene->native_planes.copy_to_device();
+  }
+  else {
+    dscene->native_planes.free();
+  }
   if (state.need_motion == Scene::MOTION_PASS ||
       state.need_motion == Scene::MOTION_PASS_INTERACTIVE)
   {
@@ -1159,6 +1181,8 @@ void ObjectManager::device_update(Device *device,
   device_free(device, dscene, false);
 
   if (scene->objects.empty()) {
+    dscene->data.bvh.num_native_planes = 0;
+    dscene->native_planes.free();
     array<uint> object_haze_offsets;
     device_update_native_volumes(dscene, scene, object_haze_offsets);
     return;
@@ -1482,6 +1506,7 @@ void ObjectManager::device_update_geom_offsets(Device * /*unused*/,
 void ObjectManager::device_free(Device * /*unused*/, DeviceScene *dscene, bool force_free)
 {
   dscene->objects.free_if_need_realloc(force_free);
+  dscene->native_planes.free_if_need_realloc(force_free);
   dscene->native_global_volumes.free_if_need_realloc(force_free);
   dscene->native_volume_data.free_if_need_realloc(force_free);
   dscene->object_motion_pass.free_if_need_realloc(force_free);

@@ -120,6 +120,47 @@ BVH_SHADOW_ALL_PAYLOAD_SUBCLASS(BVHShadowAllPayload, BVHPayload)
   float3 throughput = one_float3();
 };
 
+#if defined(__TRANSPARENT_SHADOWS__)
+struct BVHShadowHitRecord {
+  uint num_hits;
+  uint next_index;
+  float max_t;
+};
+
+ccl_device_forceinline BVHShadowHitRecord bvh_shadow_all_record_hit(
+    IntegratorShadowState state, const Intersection isect, BVHShadowHitRecord record)
+{
+  /* Record the closest intersections and count any remaining hits for a later traversal. */
+  record.num_hits++;
+  constexpr uint max_record_hits = INTEGRATOR_SHADOW_ISECT_SIZE;
+  if (record.num_hits <= max_record_hits || isect.t < record.max_t) {
+    integrator_state_write_shadow_isect(state, &isect, record.next_index);
+    if (record.num_hits < max_record_hits) {
+      record.next_index = record.num_hits;
+    }
+    else {
+      record.next_index = 0;
+      record.max_t = INTEGRATOR_STATE_ARRAY(state, shadow_isect, 0, t);
+      for (uint i = 1; i < max_record_hits; i++) {
+        const float t = INTEGRATOR_STATE_ARRAY(state, shadow_isect, i, t);
+        if (t > record.max_t) {
+          record.max_t = t;
+          record.next_index = i;
+        }
+      }
+    }
+  }
+  return record;
+}
+
+ccl_device_forceinline uint bvh_shadow_all_hit_cost(KernelGlobals kg, const int shader_flags)
+{
+  /* Native shadow recursion also counts volume boundaries. */
+  return kernel_data.integrator.native_surface_recursion_limit >= 0 ||
+         !(shader_flags & SD_HAS_ONLY_VOLUME);
+}
+#endif
+
 /* Filter intersection with possibly transparent surface.
  *
  * Designed to be used from the any-hit type of traversal:
@@ -201,10 +242,7 @@ ccl_device_forceinline bool bvh_shadow_all_anyhit_filter(
   }
 #  endif
 
-  /* Native shadow recursion also counts volume boundaries. The stock path tracks them
-   * separately when shading. */
-  payload.num_transparent_hits += kernel_data.integrator.native_surface_recursion_limit >= 0 ||
-                                  !(shader_flags & SD_HAS_ONLY_VOLUME);
+  payload.num_transparent_hits += bvh_shadow_all_hit_cost(kg, shader_flags);
   if (payload.num_transparent_hits > payload.max_transparent_hits) {
     /* The maximum number of intersections has been reached, consider that all light has been
      * blocked. */
@@ -236,34 +274,11 @@ ccl_device_forceinline bool bvh_shadow_all_anyhit_filter(
   /* If the filter function only handles curves, it is known for the fact that nothing is to be
    * recorded: curves accumulated baked transparency. Skip this code for a curve-only case. */
   if constexpr ((enabled_primitive_types & (PRIMITIVE_ALL & ~PRIMITIVE_CURVE)) != 0) {
-    /* Always increase the number of recorded hits, even beyond the maximum, so that we can detect
-     * this and trace another ray if needed. */
-    num_recorded_hits += 1;
-    payload.num_recorded_hits = num_recorded_hits;
-
-    constexpr uint max_record_hits = INTEGRATOR_SHADOW_ISECT_SIZE;
-    if (num_recorded_hits <= max_record_hits || isect.t < payload.max_record_isect_t) {
-      integrator_state_write_shadow_isect(state, &isect, payload.record_isect_index);
-
-      if (num_recorded_hits >= max_record_hits) {
-        /* If the maximum number of hits is reached, find the furthest intersection to replace it
-         * with the next closer one. We want the N closest intersections. */
-        uint record_isect_index = 0;
-        float tmax_hits = INTEGRATOR_STATE_ARRAY(state, shadow_isect, 0, t);
-        for (uint i = 1; i < max_record_hits; ++i) {
-          const float isect_t = INTEGRATOR_STATE_ARRAY(state, shadow_isect, i, t);
-          if (isect_t > tmax_hits) {
-            record_isect_index = i;
-            tmax_hits = isect_t;
-          }
-        }
-        payload.max_record_isect_t = tmax_hits;
-        payload.record_isect_index = record_isect_index;
-      }
-      else {
-        payload.record_isect_index = num_recorded_hits;
-      }
-    }
+    const BVHShadowHitRecord record = bvh_shadow_all_record_hit(
+        state, isect, {num_recorded_hits, payload.record_isect_index, payload.max_record_isect_t});
+    payload.num_recorded_hits = record.num_hits;
+    payload.record_isect_index = record.next_index;
+    payload.max_record_isect_t = record.max_t;
   }
 
   return true;

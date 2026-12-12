@@ -9,6 +9,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "device/device.h"
 #include "graph/node_xml.h"
 
 #include "scene/background.h"
@@ -45,6 +46,7 @@ struct XMLReadState : public XMLReader {
   string base;              /* Base path to current file. */
   float dicing_rate = 1.0f; /* Current dicing rate. */
   Object *object = nullptr; /* Current object. */
+  int native_plane_visibility = -1;
   bool &native_fog_transparent_film;
 
   explicit XMLReadState(bool &native_fog_transparent_film)
@@ -521,6 +523,9 @@ static void xml_validate_native_fog_mesh(const vector<packed_float3> &positions,
 
 static void xml_read_mesh(const XMLReadState &state, const xml_node node)
 {
+  if (state.object && state.object->is_native_plane) {
+    throw std::invalid_argument("An analytic plane object cannot also contain a mesh.");
+  }
   /* add mesh */
   Mesh *mesh = xml_add_mesh(state.scene, state.tfm, state.object);
   array<Node *> used_shaders = mesh->get_used_shaders();
@@ -838,6 +843,63 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
   }
 }
 
+static void xml_read_native_plane(const XMLReadState &state, const xml_node node)
+{
+  if (state.scene->device->info.type != DEVICE_CPU && state.scene->device->info.type != DEVICE_METAL) {
+    throw std::invalid_argument("Analytic planes require the CPU or Metal device.");
+  }
+  if (!(state.tfm == transform_identity()) || !state.shader) {
+    throw std::invalid_argument("An analytic plane requires a world-space shader state.");
+  }
+  if (state.shader->graph->output()->input("Volume")->link) {
+    throw std::invalid_argument("An analytic plane cannot be a volume boundary.");
+  }
+  const auto finite = [](const string &text) {
+    const char *start = text.c_str();
+    char *end = nullptr;
+    const float value = std::strtof(start, &end);
+    if (end == start || *end != '\0' || !std::isfinite(value)) {
+      throw std::invalid_argument("Analytic plane parameters must be finite numbers.");
+    }
+    return value;
+  };
+  const float altitude = finite(node.attribute("altitude").value());
+  vector<string> scale;
+  string_split(scale, node.attribute("uv_scale").value());
+  if (scale.size() != 2) {
+    throw std::invalid_argument("An analytic plane requires two UV scales.");
+  }
+  const float2 uv_scale = make_float2(finite(scale[0]), finite(scale[1]));
+  Object *object = state.object;
+  if (object && (!object->get_geometry()->is_mesh() || object->is_native_plane ||
+                 object->get_native_fog_density() >= 0.0f ||
+                 !object->get_geometry()->get_used_shaders().empty()))
+  {
+    throw std::invalid_argument("An analytic plane requires its own surface object.");
+  }
+  int visibility = state.native_plane_visibility;
+  if (visibility == -1) {
+    visibility = object ? object->get_visibility() : PATH_RAY_VISIBILITY_OBJECT_ALL;
+  }
+  xml_read_int(&visibility, node, "visibility");
+  if (visibility & ~PATH_RAY_VISIBILITY_OBJECT_ALL) {
+    throw std::invalid_argument("Invalid analytic plane visibility.");
+  }
+
+  Mesh *mesh = xml_add_mesh(state.scene, state.tfm, object);
+  if (!object) {
+    object = state.scene->objects.back();
+  }
+  array<Node *> shaders;
+  shaders.push_back_slow(state.shader);
+  mesh->set_used_shaders(shaders);
+  object->set_visibility(visibility);
+  object->set_native_shadow_two_sided(1);
+  object->is_native_plane = true;
+  object->native_plane_altitude = altitude;
+  object->native_plane_uv_scale = uv_scale;
+}
+
 /* Light */
 
 static float3 xml_read_native_fog_vector(const xml_attribute attr,
@@ -1016,6 +1078,7 @@ static void xml_read_state(XMLReadState &state, const xml_node node)
   }
 
   xml_read_float(&state.dicing_rate, node, "dicing_rate");
+  xml_read_int(&state.native_plane_visibility, node, "visibility");
 
   /* read smooth/flat */
   if (xml_equal_string(node, "interpolation", "smooth")) {
@@ -1595,6 +1658,9 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
     }
     else if (string_iequals(node.name(), "mesh")) {
       xml_read_mesh(state, node);
+    }
+    else if (string_iequals(node.name(), "native_plane")) {
+      xml_read_native_plane(state, node);
     }
     else if (string_iequals(node.name(), "light")) {
       xml_read_light(state, node);

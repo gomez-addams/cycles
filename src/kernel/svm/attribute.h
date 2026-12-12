@@ -105,6 +105,15 @@ svm_node_attr_surface_eval(KernelGlobals kg,
     return uv;
   }
 
+  if (sd->type == PRIMITIVE_NATIVE_PLANE && node.attr == ATTR_STD_UV) {
+    Float3Type uv(make_float3(sd->u, sd->v, 0.0f));
+    if constexpr (is_dual_v<Float3Type>) {
+      uv.dx = make_float3(sd->du.dx, sd->dv.dx, 0.0f);
+      uv.dy = make_float3(sd->du.dy, sd->dv.dy, 0.0f);
+    }
+    return uv;
+  }
+
   if (node.attr == ATTR_STD_GENERATED && !is_attribute_found(desc)) {
     Float3Type f = shading_position<Float3Type>(sd);
     object_inverse_position_transform_if_object(kg, sd, &f);

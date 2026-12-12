@@ -165,10 +165,10 @@ ccl_device_forceinline float curve_ribbon_v(KernelGlobals kg,
 
 /* Scene intersection. */
 
-ccl_device_intersect bool scene_intersect(KernelGlobals kg,
-                                          const ccl_private Ray *ray,
-                                          const uint visibility,
-                                          ccl_private Intersection *isect)
+ccl_device_intersect bool scene_intersect_finite(KernelGlobals kg,
+                                                 const ccl_private Ray *ray,
+                                                 const uint visibility,
+                                                 ccl_private Intersection *isect)
 {
   metal::raytracing::ray r(ray->P, ray->D, ray->tmin, ray->tmax);
   metalrt_intersector_type metalrt_intersect;
@@ -257,9 +257,9 @@ ccl_device_intersect bool scene_intersect(KernelGlobals kg,
   return true;
 }
 
-ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
-                                                 const ccl_private Ray *ray,
-                                                 const uint visibility)
+ccl_device_intersect bool scene_intersect_shadow_finite(KernelGlobals kg,
+                                                        const ccl_private Ray *ray,
+                                                        const uint visibility)
 {
   metal::raytracing::ray r(ray->P, ray->D, ray->tmin, ray->tmax);
   metalrt_intersector_type metalrt_intersect;

@@ -55,11 +55,95 @@ static constexpr sycl::specialization_id<RTCFeatureFlags> oneapi_embree_features
 
 CCL_NAMESPACE_BEGIN
 
+#if defined(__BVH2__) || defined(__KERNEL_METALRT__)
+ccl_device_inline bool native_plane_intersect(KernelGlobals kg,
+                                              const ccl_private Ray *ray,
+                                              const uint visibility,
+                                              const int prim,
+                                              const float limit,
+                                              ccl_private Intersection *isect)
+{
+  const KernelNativePlane plane = kernel_data_fetch(native_planes, prim);
+  const uint object_visibility = kernel_data_fetch(objects, plane.object).visibility;
+  if (!(object_visibility & visibility) ||
+      (ray->self.object == plane.object && ray->self.prim == prim) ||
+      (ray->self.light_object == plane.object && ray->self.light_prim == prim) ||
+      intersection_skip_shadow_link_objects(kg, ray->self.light_object, plane.object) ||
+      ray->D.y == 0.0f)
+  {
+    return false;
+  }
+
+  const float t = (plane.altitude - ray->P.y) / ray->D.y;
+  if (!(t >= ray->tmin && t < limit && t < 1.0e8f)) {
+    return false;
+  }
+  isect->t = t;
+  isect->u = (ray->P.x + t * ray->D.x) * plane.u_scale;
+  isect->v = -(ray->P.z + t * ray->D.z) * plane.v_scale;
+  isect->prim = prim;
+  isect->object = plane.object;
+  isect->type = PRIMITIVE_NATIVE_PLANE;
+  return true;
+}
+
+ccl_device_inline bool scene_intersect_native_planes(KernelGlobals kg,
+                                                    const ccl_private Ray *ray,
+                                                    const uint visibility,
+                                                    const float limit,
+                                                    ccl_private Intersection *isect)
+{
+  bool hit = false;
+  float nearest = limit;
+  for (int i = 0; i < kernel_data.bvh.num_native_planes; i++) {
+    if (native_plane_intersect(kg, ray, visibility, i, nearest, isect)) {
+      nearest = isect->t;
+      hit = true;
+    }
+  }
+  return hit;
+}
+#endif
+
 /* --------------------------------------------------------------------
  * Transparent shadow BVH traversal, recording multiple intersections.
  */
 
 #ifdef __TRANSPARENT_SHADOWS__
+
+ccl_device_inline void scene_intersect_shadow_all_native_planes(
+    KernelGlobals kg,
+    const ccl_private Ray *ray,
+    const uint visibility,
+    ccl_private BVHShadowAllPayload &payload)
+{
+#  if defined(__BVH2__) || defined(__KERNEL_METALRT__)
+  if (is_zero(payload.throughput)) {
+    return;
+  }
+  for (int i = 0; i < kernel_data.bvh.num_native_planes; i++) {
+    Intersection isect;
+    if (!native_plane_intersect(kg, ray, visibility, i, ray->tmax, &isect)) {
+      continue;
+    }
+    const int shader_flags = intersection_get_shader_flags(kg, isect.prim, isect.type);
+    payload.num_transparent_hits += bvh_shadow_all_hit_cost(kg, shader_flags);
+    if (!(shader_flags & SD_HAS_TRANSPARENT_SHADOW) ||
+        payload.num_transparent_hits > payload.max_transparent_hits)
+    {
+      payload.throughput = zero_float3();
+      return;
+    }
+    const BVHShadowHitRecord record = bvh_shadow_all_record_hit(
+        payload.state,
+        isect,
+        {payload.num_recorded_hits, payload.record_isect_index, payload.max_record_isect_t});
+    payload.num_recorded_hits = record.num_hits;
+    payload.record_isect_index = record.next_index;
+    payload.max_record_isect_t = record.max_t;
+  }
+#  endif
+}
 
 #  if defined(__BVH2__)
 #    define BVH_FUNCTION_NAME bvh_intersect_shadow_all
@@ -152,6 +236,7 @@ ccl_device_intersect void scene_intersect_shadow_all(KernelGlobals kg,
   {
     if (kernel_data.device_bvh) {
       kernel_embree_intersect_shadow_all(kg, ray, payload);
+      scene_intersect_shadow_all_native_planes(kg, ray, visibility, payload);
       *num_recorded_hits = payload.num_recorded_hits;
       *throughput = payload.throughput;
       return;
@@ -171,6 +256,7 @@ ccl_device_intersect void scene_intersect_shadow_all(KernelGlobals kg,
     scene_intersect_shadow_all_optix(ray, visibility, payload);
 #  endif
 
+    scene_intersect_shadow_all_native_planes(kg, ray, visibility, payload);
     *num_recorded_hits = payload.num_recorded_hits;
     *throughput = payload.throughput;
 
@@ -222,10 +308,10 @@ ccl_device_intersect void scene_intersect_shadow_all(KernelGlobals kg,
 #    include "kernel/bvh/traversal.h"
 #  endif
 
-ccl_device_intersect bool scene_intersect(KernelGlobals kg,
-                                          const ccl_private Ray *ray,
-                                          const uint visibility,
-                                          ccl_private Intersection *isect)
+ccl_device_intersect bool scene_intersect_finite(KernelGlobals kg,
+                                                 const ccl_private Ray *ray,
+                                                 const uint visibility,
+                                                 ccl_private Intersection *isect)
 {
   if (!intersection_ray_valid(ray)) {
     return false;
@@ -267,12 +353,12 @@ ccl_device_intersect bool scene_intersect(KernelGlobals kg,
   return false;
 }
 
-ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
-                                                 const ccl_private Ray *ray,
-                                                 const uint visibility)
+ccl_device_intersect bool scene_intersect_shadow_finite(KernelGlobals kg,
+                                                        const ccl_private Ray *ray,
+                                                        const uint visibility)
 {
   Intersection isect;
-  return scene_intersect(kg, ray, visibility, &isect);
+  return scene_intersect_finite(kg, ray, visibility, &isect);
 }
 
 /* Single object BVH traversal, for SSS/AO/bevel. */
@@ -434,5 +520,33 @@ ccl_device_intersect uint scene_intersect_volume(KernelGlobals kg,
 #  undef BVH_FUNCTION_FULL_NAME
 
 #endif /* __BVH2__ */
+
+#if defined(__BVH2__) || defined(__KERNEL_METALRT__)
+ccl_device_intersect bool scene_intersect(KernelGlobals kg,
+                                          const ccl_private Ray *ray,
+                                          const uint visibility,
+                                          ccl_private Intersection *isect)
+{
+  const bool finite_hit = scene_intersect_finite(kg, ray, visibility, isect);
+  if (kernel_data.bvh.num_native_planes && intersection_ray_valid(ray)) {
+    const float limit = finite_hit ? isect->t : ray->tmax;
+    return scene_intersect_native_planes(kg, ray, visibility, limit, isect) || finite_hit;
+  }
+  return finite_hit;
+}
+
+ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
+                                                 const ccl_private Ray *ray,
+                                                 const uint visibility)
+{
+  if (kernel_data.bvh.num_native_planes && intersection_ray_valid(ray)) {
+    Intersection isect;
+    if (scene_intersect_native_planes(kg, ray, visibility, ray->tmax, &isect)) {
+      return true;
+    }
+  }
+  return scene_intersect_shadow_finite(kg, ray, visibility);
+}
+#endif
 
 CCL_NAMESPACE_END

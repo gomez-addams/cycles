@@ -486,6 +486,7 @@ ccl_device_inline float light_sample_mis_weight_forward_surface(
     const ccl_private ShaderData *sd)
 {
   bool has_mis = !(path_flag & PATH_RAY_MIS_SKIP) &&
+                 sd->type != PRIMITIVE_NATIVE_PLANE &&
                  (sd->shader_flag &
                   ((sd->runtime_flag & SR_BACKFACING) ? SD_MIS_BACK : SD_MIS_FRONT));
 

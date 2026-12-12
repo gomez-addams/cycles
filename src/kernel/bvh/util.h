@@ -136,6 +136,9 @@ ccl_device_forceinline int intersection_get_shader_flags(KernelGlobals kg,
   if (type & PRIMITIVE_TRIANGLE) {
     shader = kernel_data_fetch(tri_shader, prim);
   }
+  else if (type == PRIMITIVE_NATIVE_PLANE) {
+    shader = kernel_data_fetch(native_planes, prim).shader;
+  }
 #ifdef __POINTCLOUD__
   else if (type & PRIMITIVE_ANY_POINT) {
     shader = kernel_data_fetch(points_shader, prim);
@@ -158,6 +161,9 @@ ccl_device_forceinline int intersection_get_shader_from_isect_prim(KernelGlobals
 
   if (isect_type & PRIMITIVE_TRIANGLE) {
     shader = kernel_data_fetch(tri_shader, prim);
+  }
+  else if (isect_type == PRIMITIVE_NATIVE_PLANE) {
+    shader = kernel_data_fetch(native_planes, prim).shader;
   }
 #ifdef __POINTCLOUD__
   else if (isect_type & PRIMITIVE_ANY_POINT) {
@@ -264,26 +270,26 @@ ccl_device_inline bool intersection_skip_self_local(const ccl_ray_data RaySelfPr
 
 #ifdef __SHADOW_LINKING__
 ccl_device_inline uint64_t
-ray_get_shadow_set_membership(KernelGlobals kg, const ccl_ray_data RaySelfPrimitives &self)
+ray_get_shadow_set_membership(KernelGlobals kg, const int light_object)
 {
-  if (self.light_object != OBJECT_NONE) {
-    return kernel_data_fetch(objects, self.light_object).shadow_set_membership;
+  if (light_object != OBJECT_NONE) {
+    return kernel_data_fetch(objects, light_object).shadow_set_membership;
   }
 
   return LIGHT_LINK_MASK_ALL;
 }
 #endif
 
-ccl_device_inline bool intersection_skip_shadow_link(KernelGlobals kg,
-                                                     const ccl_ray_data RaySelfPrimitives &self,
-                                                     const int isect_object)
+ccl_device_inline bool intersection_skip_shadow_link_objects(KernelGlobals kg,
+                                                             const int light_object,
+                                                             const int isect_object)
 {
 #ifdef __SHADOW_LINKING__
   if (!(kernel_data.kernel_features & KERNEL_FEATURE_SHADOW_LINKING)) {
     return false;
   }
 
-  const uint64_t set_membership = ray_get_shadow_set_membership(kg, self);
+  const uint64_t set_membership = ray_get_shadow_set_membership(kg, light_object);
   if (set_membership == LIGHT_LINK_MASK_ALL) {
     return false;
   }
@@ -293,6 +299,13 @@ ccl_device_inline bool intersection_skip_shadow_link(KernelGlobals kg,
 #else
   return false;
 #endif
+}
+
+ccl_device_inline bool intersection_skip_shadow_link(KernelGlobals kg,
+                                                     const ccl_ray_data RaySelfPrimitives &self,
+                                                     const int isect_object)
+{
+  return intersection_skip_shadow_link_objects(kg, self.light_object, isect_object);
 }
 
 /* Check whether an intersection denoted by its object and primitive is to be skipped due to it

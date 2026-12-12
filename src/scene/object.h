@@ -98,6 +98,11 @@ class Object : public Node {
    * in the device vectors. Gets set in device_update. */
   int index;
 
+  /* Standalone world-space analytic surface with no finite BVH bounds. */
+  bool is_native_plane = false;
+  float native_plane_altitude = 0.0f;
+  float2 native_plane_uv_scale = make_float2(1.0f, 1.0f);
+
   Object();
   ~Object() override;
 

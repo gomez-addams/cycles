@@ -40,6 +40,7 @@ class DeviceScene {
 
   /* objects */
   device_vector<KernelObject> objects;
+  device_vector<KernelNativePlane> native_planes;
   device_vector<KernelNativeGlobalVolume> native_global_volumes;
   device_vector<float> native_volume_data;
   device_vector<Transform> object_motion_pass;

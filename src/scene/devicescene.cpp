@@ -26,6 +26,7 @@ DeviceScene::DeviceScene(Device *device)
       points(device, "points", MEM_GLOBAL),
       points_shader(device, "points_shader", MEM_GLOBAL),
       objects(device, "objects", MEM_GLOBAL),
+      native_planes(device, "native_planes", MEM_GLOBAL),
       native_global_volumes(device, "native_global_volumes", MEM_GLOBAL),
       native_volume_data(device, "native_volume_data", MEM_GLOBAL),
       object_motion_pass(device, "object_motion_pass", MEM_GLOBAL),

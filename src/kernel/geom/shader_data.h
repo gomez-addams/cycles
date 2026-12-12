@@ -91,7 +91,18 @@ ccl_device_inline
   else
 #endif
   {
-    if (sd->type == PRIMITIVE_TRIANGLE) {
+    if (sd->type == PRIMITIVE_NATIVE_PLANE) {
+      const KernelNativePlane plane = kernel_data_fetch(native_planes, sd->prim);
+      sd->P = ray->P + ray->D * isect->t;
+      sd->P.y = plane.altitude;
+      sd->Ng = sd->N = make_float3(0.0f, 1.0f, 0.0f);
+      sd->shader = plane.shader;
+#ifdef __DPDU__
+      sd->dPdu = make_float3(1.0f, 0.0f, 0.0f);
+      sd->dPdv = make_float3(0.0f, 0.0f, -1.0f);
+#endif
+    }
+    else if (sd->type == PRIMITIVE_TRIANGLE) {
       /* static triangle */
       triangle_shader_setup(kg, sd);
     }
@@ -101,7 +112,7 @@ ccl_device_inline
       motion_triangle_shader_setup(kg, sd);
     }
 
-    if (!(sd->object_flag & SD_OBJECT_TRANSFORM_APPLIED)) {
+    if (sd->type != PRIMITIVE_NATIVE_PLANE && !(sd->object_flag & SD_OBJECT_TRANSFORM_APPLIED)) {
       /* instance transform */
       object_normal_transform(kg, sd, &sd->N);
       object_normal_transform(kg, sd, &sd->Ng);
@@ -122,8 +133,10 @@ ccl_device_inline
     sd->Ng = -sd->Ng;
     sd->N = -sd->N;
 #ifdef __DPDU__
-    sd->dPdu = -sd->dPdu;
-    sd->dPdv = -sd->dPdv;
+    if (sd->type != PRIMITIVE_NATIVE_PLANE) {
+      sd->dPdu = -sd->dPdu;
+      sd->dPdv = -sd->dPdv;
+    }
 #endif
   }
 
@@ -132,6 +145,13 @@ ccl_device_inline
   sd->dP = differential_transfer_compact(ray->dP, ray->D, ray->dD, sd->ray_length);
   sd->dI = differential_incoming_compact(ray->dD);
   differential_dudv_compact(&sd->du, &sd->dv, sd->dPdu, sd->dPdv, sd->dP, sd->Ng);
+  if (sd->type == PRIMITIVE_NATIVE_PLANE) {
+    const KernelNativePlane plane = kernel_data_fetch(native_planes, sd->prim);
+    sd->du.dx *= plane.u_scale;
+    sd->du.dy *= plane.u_scale;
+    sd->dv.dx *= plane.v_scale;
+    sd->dv.dy *= plane.v_scale;
+  }
 #endif
 }
 

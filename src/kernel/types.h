@@ -734,8 +734,9 @@ enum PrimitiveType {
   PRIMITIVE_VOLUME = (1 << 4),
   PRIMITIVE_LAMP = (1 << 5),
   PRIMITIVE_GSPLAT = (1 << 6),
+  PRIMITIVE_NATIVE_PLANE = (1 << 7),
 
-  PRIMITIVE_MOTION = (1 << 7),
+  PRIMITIVE_MOTION = (1 << 8),
   PRIMITIVE_MOTION_TRIANGLE = (PRIMITIVE_TRIANGLE | PRIMITIVE_MOTION),
   PRIMITIVE_MOTION_CURVE_THICK = (PRIMITIVE_CURVE_THICK | PRIMITIVE_MOTION),
   PRIMITIVE_MOTION_CURVE_RIBBON = (PRIMITIVE_CURVE_RIBBON | PRIMITIVE_MOTION),
@@ -746,11 +747,11 @@ enum PrimitiveType {
   PRIMITIVE_CURVE = (PRIMITIVE_CURVE_THICK | PRIMITIVE_CURVE_RIBBON),
 
   PRIMITIVE_ALL = (PRIMITIVE_TRIANGLE | PRIMITIVE_CURVE | PRIMITIVE_POINT | PRIMITIVE_VOLUME |
-                   PRIMITIVE_LAMP | PRIMITIVE_GSPLAT | PRIMITIVE_MOTION),
+                   PRIMITIVE_LAMP | PRIMITIVE_GSPLAT | PRIMITIVE_NATIVE_PLANE | PRIMITIVE_MOTION),
 
   PRIMITIVE_ANY_POINT = (PRIMITIVE_POINT | PRIMITIVE_GSPLAT),
 
-  PRIMITIVE_NUM_SHAPES = 7,
+  PRIMITIVE_NUM_SHAPES = 8,
   PRIMITIVE_NUM_BITS = PRIMITIVE_NUM_SHAPES + 1, /* All shapes + motion bit. */
   PRIMITIVE_NUM = PRIMITIVE_NUM_SHAPES * 2,      /* With and without motion. */
 };
@@ -1395,6 +1396,10 @@ enum KernelBVHLayout {
 
 #include "kernel/data_template.h"
 
+#ifndef __KERNEL_GPU__
+static_assert(offsetof(KernelIntegrator, pixel_jitter) % 8 == 0);
+#endif
+
 struct KernelTables {
   int filter_table_offset;
   int ggx_E;
@@ -1581,6 +1586,15 @@ struct ccl_align(16) KernelNativeGlobalVolume {
   uint native_fog_reflection_offset;
 };
 static_assert_align(KernelNativeGlobalVolume, 16);
+
+struct ccl_align(16) KernelNativePlane {
+  float altitude;
+  float u_scale;
+  float v_scale;
+  int object;
+  int shader;
+};
+static_assert_align(KernelNativePlane, 16);
 
 struct KernelObject {
   Transform tfm;
