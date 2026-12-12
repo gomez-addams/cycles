@@ -23,7 +23,8 @@ ccl_device_inline Spectrum integrate_camera_sample(KernelGlobals kg,
                                                    const int y,
                                                    const uint rng_pixel,
                                                    ccl_private Ray *ray,
-                                                   ccl_private int &r_cache_miss)
+                                                   ccl_private int &r_cache_miss,
+                                                   ccl_private bool &r_clipped)
 {
   /* Filter sampling. */
   const float2 rand_filter = (sample == 0) ? make_float2(0.5f, 0.5f) :
@@ -49,7 +50,7 @@ ccl_device_inline Spectrum integrate_camera_sample(KernelGlobals kg,
   const float2 rand_lens = make_float2(rand_time_lens.y, rand_time_lens.z);
 
   /* Generate camera ray. */
-  return camera_sample(kg, x, y, rand_filter, rand_time, rand_lens, ray, r_cache_miss);
+  return camera_sample(kg, x, y, rand_filter, rand_time, rand_lens, ray, r_cache_miss, r_clipped);
 }
 
 /* Detached queries begin outside local media. Ordinary Fog intersections update the
@@ -164,7 +165,8 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
   /* Generate camera ray. */
   Ray ray;
   int cache_miss = 0;
-  Spectrum T = integrate_camera_sample(kg, sample, x, y, rng_pixel, &ray, cache_miss);
+  bool clipped = false;
+  Spectrum T = integrate_camera_sample(kg, sample, x, y, rng_pixel, &ray, cache_miss, clipped);
   if (cache_miss) {
     if (tile != nullptr) {
       integrator_path_init(state, DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA);
@@ -180,6 +182,9 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
   }
 
   if (is_zero(T)) {
+    if (clipped && kernel_data.background.transparent) {
+      film_write_holdout(kg, state, PATH_RAY_TRANSPARENT_BACKGROUND, 1.0f, render_buffer);
+    }
     if (tile == nullptr) {
       integrator_path_terminate(
           kg, state, render_buffer, DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA);

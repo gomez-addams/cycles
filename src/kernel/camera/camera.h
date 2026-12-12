@@ -414,7 +414,8 @@ ccl_device_inline Spectrum camera_sample_panorama(ccl_constant KernelCamera *cam
                                                   const ccl_global DecomposedTransform *cam_motion,
                                                   const float2 raster,
                                                   const float2 rand_lens,
-                                                  ccl_private Ray *ray)
+                                                  ccl_private Ray *ray,
+                                                  ccl_private bool &r_clipped)
 {
   if (cam->panorama_type == PANORAMA_WORLD_STEREO) {
     float3 offset, direction;
@@ -470,6 +471,7 @@ ccl_device_inline Spectrum camera_sample_panorama(ccl_constant KernelCamera *cam
     if (Pcamera.y < cam->central_cylindrical_clip_v_min ||
         Pcamera.y > cam->central_cylindrical_clip_v_max)
     {
+      r_clipped = true;
       return zero_spectrum();
     }
   }
@@ -545,7 +547,8 @@ ccl_device_inline Spectrum camera_sample(KernelGlobals kg,
                                          const float time,
                                          const float2 lens_uv,
                                          ccl_private Ray *ray,
-                                         ccl_private int &r_cache_miss)
+                                         ccl_private int &r_cache_miss,
+                                         ccl_private bool &r_clipped)
 {
   float2 raster = make_float2(x, y);
 
@@ -609,6 +612,7 @@ ccl_device_inline Spectrum camera_sample(KernelGlobals kg,
 
   /* sample */
   r_cache_miss = false;
+  r_clipped = false;
   if (kernel_data.cam.type == CAMERA_PERSPECTIVE) {
     return camera_sample_perspective(kg, raster, lens_uv, ray);
   }
@@ -617,7 +621,7 @@ ccl_device_inline Spectrum camera_sample(KernelGlobals kg,
   }
   if (kernel_data.cam.type == CAMERA_PANORAMA) {
     const ccl_global DecomposedTransform *cam_motion = kernel_data_array(camera_motion);
-    return camera_sample_panorama(&kernel_data.cam, cam_motion, raster, lens_uv, ray);
+    return camera_sample_panorama(&kernel_data.cam, cam_motion, raster, lens_uv, ray, r_clipped);
   }
   if (kernel_data.cam.type == CAMERA_CUSTOM) {
     const ccl_global DecomposedTransform *cam_motion = kernel_data_array(camera_motion);
