@@ -917,6 +917,7 @@ static void options_parse(const int argc, const char **argv)
     printf("Light: native_surface_lobe_gains\n");
     printf("Shader node: native_texture_footprint\n");
     printf("Shader node: native_plane_texture_footprint\n");
+    printf("Shader node: native_light_receiver\n");
     printf("Output: depth_exr\n");
     printf("Output: cycles_field_input_v2\n");
     printf("Input: camera_mask\n");

@@ -62,6 +62,7 @@ class Integrator : public Node {
   NODE_SOCKET_API(float, native_texture_cone_base)
   NODE_SOCKET_API(float, native_texture_cone_tangent)
   NODE_SOCKET_API(float, native_texture_cone_min_distance)
+  NODE_SOCKET_API(bool, use_native_light_receiver)
 
   NODE_SOCKET_API(int, ao_bounces)
   NODE_SOCKET_API(float, ao_factor)

@@ -564,6 +564,24 @@ ccl_device
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
     float3 cone = INTEGRATOR_STATE(state, path, native_texture_cone);
     if (cone.y >= 0.0f) {
+      if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER) &&
+          !is_constant_light_shader && mnee_vertex_count == 0 && ls.type == LIGHT_POINT &&
+          kernel_data_fetch(lights, ls.prim).spot.radius == 0.0f)
+      {
+        /* Save the incoming footprint before advancing the cone along the shadow ray. */
+        const float incidence = saturatef(fabsf(dot(sd->wi, sd->Ng)));
+        const float reduction = incidence * (2.0f - incidence);
+        const float distance = max(0.0f, sd->ray_length - cone.z);
+        const float world_spot = (reduction <= 1.0e-10f) ?
+                                     1.0e6f :
+                                     (cone.x + cone.y * distance) / reduction;
+        if (world_spot >= 0.0f) {
+          INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_position) = sd->P;
+          INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_normal) = sd->N;
+          INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_world_spot) =
+              world_spot;
+        }
+      }
       cone.x += 2.0f * cone.y * max(0.0f, sd->ray_length - cone.z);
       /* Account for the renderer's shadow origin offset relative to the hit. */
       cone.z = 0.5f * kernel_data.integrator.native_texture_cone_min_distance -

@@ -100,6 +100,8 @@ CCL_NAMESPACE_BEGIN
 #define KERNEL_FEATURE_NATIVE_SHADOW_THROUGH (1ULL << 39ULL)
 /* Independent native image-map cone state. */
 #define KERNEL_FEATURE_NATIVE_TEXTURE_CONE (1ULL << 41ULL)
+/* Unoffset surface receiver inputs for deferred point emission. */
+#define KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER (1ULL << 42ULL)
 
 /* Shader node feature mask, to specialize shader evaluation for kernels. */
 

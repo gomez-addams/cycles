@@ -4475,6 +4475,9 @@ NODE_DEFINE(LightPathNode)
   SOCKET_OUT_FLOAT(is_volume_scatter_ray, "Is Volume Scatter Ray");
   SOCKET_OUT_FLOAT(ray_length, "Ray Length");
   SOCKET_OUT_FLOAT(native_texture_footprint, "Native Texture Footprint");
+  SOCKET_OUT_VECTOR(native_light_receiver_position, "Native Light Receiver Position");
+  SOCKET_OUT_VECTOR(native_light_receiver_normal, "Native Light Receiver Normal");
+  SOCKET_OUT_FLOAT(native_light_receiver_world_spot, "Native Light Receiver World Spot");
   SOCKET_OUT_FLOAT(ray_depth, "Ray Depth");
   SOCKET_OUT_FLOAT(diffuse_depth, "Diffuse Depth");
   SOCKET_OUT_FLOAT(glossy_depth, "Glossy Depth");
@@ -4594,6 +4597,20 @@ void LightPathNode::compile(SVMCompiler &compiler)
                           .out_offset = compiler.output("Native Texture Footprint"),
                       });
   }
+
+  const auto compile_receiver_output = [&](const char *socket, const NodeLightPath output_type) {
+    if (!output(socket)->links.empty()) {
+      compiler.add_node(this,
+                        NODE_LIGHT_PATH,
+                        SVMNodeLightPath{
+                            .path_type = output_type,
+                            .out_offset = compiler.output(socket),
+                        });
+    }
+  };
+  compile_receiver_output("Native Light Receiver Position", NODE_LP_native_light_receiver_position);
+  compile_receiver_output("Native Light Receiver Normal", NODE_LP_native_light_receiver_normal);
+  compile_receiver_output("Native Light Receiver World Spot", NODE_LP_native_light_receiver_world_spot);
 
   out = output("Ray Depth");
   if (!out->links.empty()) {

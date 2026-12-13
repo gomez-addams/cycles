@@ -50,6 +50,40 @@ ccl_device_inline float3 native_texture_cone_state(ConstIntegratorShadowState st
   return INTEGRATOR_STATE(state, shadow_path, native_texture_cone);
 }
 
+ccl_device_inline float native_light_receiver_spot(KernelGlobals /*kg*/, ConstIntegratorState /*state*/)
+{
+  return -1.0f;
+}
+
+ccl_device_inline float native_light_receiver_spot(KernelGlobals /*kg*/, ConstIntegratorBakeState /*state*/)
+{
+  return -1.0f;
+}
+
+ccl_device_inline float native_light_receiver_spot(KernelGlobals kg, ConstIntegratorShadowState state)
+{
+  return (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER) ?
+             INTEGRATOR_STATE(state, shadow_path, native_light_receiver_world_spot) :
+             -1.0f;
+}
+
+ccl_device_inline float3 native_light_receiver_vector(ConstIntegratorState /*state*/, const bool /*position*/)
+{
+  return zero_float3();
+}
+
+ccl_device_inline float3 native_light_receiver_vector(ConstIntegratorBakeState /*state*/, const bool /*position*/)
+{
+  return zero_float3();
+}
+
+ccl_device_inline float3 native_light_receiver_vector(ConstIntegratorShadowState state,
+                                                     const bool position)
+{
+  return position ? float3(INTEGRATOR_STATE(state, shadow_path, native_light_receiver_position)) :
+                    float3(INTEGRATOR_STATE(state, shadow_path, native_light_receiver_normal));
+}
+
 template<uint64_t node_feature_mask, typename ConstIntegratorGenericState>
 ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
                                              ConstIntegratorGenericState state,
@@ -92,6 +126,23 @@ ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
     case NODE_LP_ray_length:
       info = sd->ray_length;
       break;
+    case NODE_LP_native_light_receiver_position:
+    case NODE_LP_native_light_receiver_normal:
+    case NODE_LP_native_light_receiver_world_spot: {
+      const float spot = ((path_flag & PATH_RAY_EMISSION) && sd->type == PRIMITIVE_LAMP) ?
+                             native_light_receiver_spot(kg, state) :
+                             -1.0f;
+      if (node.path_type == NODE_LP_native_light_receiver_world_spot) {
+        info = spot;
+        break;
+      }
+      const float3 vector = (spot >= 0.0f) ?
+                                native_light_receiver_vector(
+                                    state, node.path_type == NODE_LP_native_light_receiver_position) :
+                                zero_float3();
+      stack_store_float3(stack, node.out_offset, vector);
+      return;
+    }
     case NODE_LP_native_texture_footprint: {
       if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
         const float3 cone = native_texture_cone_state(state);

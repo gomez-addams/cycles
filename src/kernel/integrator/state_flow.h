@@ -25,6 +25,12 @@ ccl_device_forceinline void integrator_shadow_init_native_recursion(
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_texture_cone) =
         make_float3(0.0f, -1.0f, 0.0f);
   }
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER) {
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_world_spot) = -1.0f;
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_position) =
+        zero_float3();
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_normal) = zero_float3();
+  }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_shadow_through_threshold) = -1.0f;
   }

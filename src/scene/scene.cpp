@@ -597,6 +597,9 @@ void Scene::update_kernel_features()
 
   if (integrator->get_native_texture_cone_base() >= 0.0f) {
     kernel_features |= KERNEL_FEATURE_NATIVE_TEXTURE_CONE;
+    if (integrator->get_use_native_light_receiver()) {
+      kernel_features |= KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER;
+    }
   }
   if (integrator->get_native_balanced_suns()) {
     kernel_features |= KERNEL_FEATURE_NATIVE_BALANCED_SUNS;

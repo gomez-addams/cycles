@@ -136,6 +136,9 @@ enum NodeLightPath : uint {
   NODE_LP_ray_transmission,
   NODE_LP_ray_portal,
   NODE_LP_receiver_light_set,
+  NODE_LP_native_light_receiver_position,
+  NODE_LP_native_light_receiver_normal,
+  NODE_LP_native_light_receiver_world_spot,
 };
 
 enum NodeLightFalloff : uint {

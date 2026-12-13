@@ -71,6 +71,7 @@ NODE_DEFINE(Integrator)
   SOCKET_FLOAT(native_texture_cone_base, "Native Texture Cone Base", -1.0f);
   SOCKET_FLOAT(native_texture_cone_tangent, "Native Texture Cone Tangent", 0.0f);
   SOCKET_FLOAT(native_texture_cone_min_distance, "Native Texture Cone Min Distance", 0.0f);
+  SOCKET_BOOLEAN(use_native_light_receiver, "Use Native Light Receiver", false);
 
 #ifdef WITH_CYCLES_DEBUG
   static NodeEnum direct_light_sampling_type_enum;
