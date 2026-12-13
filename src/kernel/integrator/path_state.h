@@ -65,6 +65,12 @@ ccl_device_inline void path_state_init_integrator(KernelGlobals kg,
     INTEGRATOR_STATE_WRITE(state, path, native_fog_span_start) = -1.0f;
   }
   path_state_reset_native_fog_cone(kg, state);
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
+    INTEGRATOR_STATE_WRITE(state, path, native_texture_cone) =
+        make_float3(kernel_data.integrator.native_texture_cone_base,
+                    kernel_data.integrator.native_texture_cone_tangent,
+                    0.0f);
+  }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) {
     INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = 0.0f;
   }
@@ -147,6 +153,9 @@ ccl_device_inline void path_state_next(KernelGlobals kg,
   /* Only straight transparency keeps the origin and direction that define an explicit cone. */
   if (!(label & LABEL_TRANSPARENT) || (label & LABEL_RAY_PORTAL)) {
     path_state_reset_native_fog_cone(kg, state);
+    if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
+      INTEGRATOR_STATE_WRITE(state, path, native_texture_cone) = make_float3(0.0f, -1.0f, 0.0f);
+    }
   }
 
   /* ray through transparent keeps same flags from previous ray and is

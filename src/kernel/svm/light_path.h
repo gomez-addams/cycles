@@ -35,6 +35,21 @@ ccl_device_inline float svm_light_path_receiver_set(KernelGlobals /*kg*/,
 }
 
 
+ccl_device_inline float3 native_texture_cone_state(ConstIntegratorBakeState /*state*/)
+{
+  return make_float3(0.0f, -1.0f, 0.0f);
+}
+
+ccl_device_inline float3 native_texture_cone_state(ConstIntegratorState state)
+{
+  return INTEGRATOR_STATE(state, path, native_texture_cone);
+}
+
+ccl_device_inline float3 native_texture_cone_state(ConstIntegratorShadowState state)
+{
+  return INTEGRATOR_STATE(state, shadow_path, native_texture_cone);
+}
+
 template<uint64_t node_feature_mask, typename ConstIntegratorGenericState>
 ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
                                              ConstIntegratorGenericState state,
@@ -77,6 +92,27 @@ ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
     case NODE_LP_ray_length:
       info = sd->ray_length;
       break;
+    case NODE_LP_native_texture_footprint: {
+      if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
+        const float3 cone = native_texture_cone_state(state);
+        if (cone.y >= 0.0f) {
+          const float incidence = saturatef(fabsf(dot(sd->wi, sd->Ng)));
+          const float reduction = incidence * (2.0f - incidence);
+          const float distance = max(0.0f, sd->ray_length - cone.z);
+          if (sd->type == PRIMITIVE_NATIVE_PLANE) {
+            const KernelNativePlane plane = kernel_data_fetch(native_planes, sd->prim);
+            const float scale = min(1.0e6f, min(plane.u_scale, plane.v_scale));
+            const float spot = scale * (cone.x + 2.0f * cone.y * distance) / reduction;
+            /* The native plane also maps infinity and NaN to its maximum footprint. */
+            info = (spot < 1.0e6f) ? spot : 1.0e6f;
+          }
+          else {
+            info = (reduction <= 1.0e-10f) ? 1.0e6f : (cone.x + cone.y * distance) / reduction;
+          }
+        }
+      }
+      break;
+    }
     case NODE_LP_ray_depth: {
       /* Read bounce from different locations depending on if this is a shadow
        * path. It's a bit dubious to have integrate state details leak into

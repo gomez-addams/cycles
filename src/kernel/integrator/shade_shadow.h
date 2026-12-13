@@ -223,6 +223,14 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
 #  endif
 
   INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) = throughput;
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) &&
+      !(shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME)) {
+    float3 cone = INTEGRATOR_STATE(state, shadow_path, native_texture_cone);
+    if (cone.y >= 0.0f) {
+      cone.z = isect.t + 2.0f * kernel_data.integrator.native_texture_cone_min_distance;
+      INTEGRATOR_STATE_WRITE(state, shadow_path, native_texture_cone) = cone;
+    }
+  }
   if (kernel_data.integrator.native_surface_recursion_limit >= 0) {
     INTEGRATOR_STATE_WRITE(state, shadow_path, native_recursion_remaining) -= 1;
   }

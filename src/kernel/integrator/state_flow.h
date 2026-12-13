@@ -21,6 +21,10 @@ CCL_NAMESPACE_BEGIN
 ccl_device_forceinline void integrator_shadow_init_native_recursion(
     KernelGlobals kg, ConstIntegratorState state, IntegratorShadowState shadow_state)
 {
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_texture_cone) =
+        make_float3(0.0f, -1.0f, 0.0f);
+  }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_shadow_through_threshold) = -1.0f;
   }

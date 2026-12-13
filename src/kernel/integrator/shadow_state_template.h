@@ -5,6 +5,8 @@
 /********************************* Shadow Path State **************************/
 
 KERNEL_STRUCT_BEGIN(shadow_path)
+/* Base, tangent and segment start relative to the current ray origin. */
+KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_texture_cone, KERNEL_FEATURE_NATIVE_TEXTURE_CONE)
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_span_start, KERNEL_FEATURE_NATIVE_FOG)
 KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_shadow_through_color, KERNEL_FEATURE_NATIVE_SHADOW_THROUGH)
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_shadow_through_threshold, KERNEL_FEATURE_NATIVE_SHADOW_THROUGH)

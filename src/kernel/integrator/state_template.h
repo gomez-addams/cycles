@@ -5,6 +5,8 @@
 /************************************ Path State *****************************/
 
 KERNEL_STRUCT_BEGIN(path)
+/* Base, tangent and segment start relative to the current ray origin. */
+KERNEL_STRUCT_MEMBER(path, packed_float3, native_texture_cone, KERNEL_FEATURE_NATIVE_TEXTURE_CONE)
 KERNEL_STRUCT_MEMBER(path, float, native_fog_span_start, KERNEL_FEATURE_NATIVE_FOG)
 KERNEL_STRUCT_MEMBER(path, float2, native_fog_cone, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 KERNEL_STRUCT_MEMBER(path, uint, native_raydiosity_probe_sample, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)

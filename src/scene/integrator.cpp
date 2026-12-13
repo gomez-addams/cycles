@@ -68,6 +68,9 @@ NODE_DEFINE(Integrator)
   SOCKET_BOOLEAN(use_transmission_visibility_history, "Use Transmission Visibility History", false);
   SOCKET_BOOLEAN(native_fog_disable_indirect, "Native Fog Disable Indirect", false);
   SOCKET_BOOLEAN(native_balanced_suns, "Native Balanced Suns", false);
+  SOCKET_FLOAT(native_texture_cone_base, "Native Texture Cone Base", -1.0f);
+  SOCKET_FLOAT(native_texture_cone_tangent, "Native Texture Cone Tangent", 0.0f);
+  SOCKET_FLOAT(native_texture_cone_min_distance, "Native Texture Cone Min Distance", 0.0f);
 
 #ifdef WITH_CYCLES_DEBUG
   static NodeEnum direct_light_sampling_type_enum;
@@ -242,6 +245,9 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
    * scene. */
   kintegrator->transparent_max_bounce = transparent_max_bounce;
   kintegrator->native_surface_recursion_limit = native_surface_recursion_limit;
+  kintegrator->native_texture_cone_base = native_texture_cone_base;
+  kintegrator->native_texture_cone_tangent = native_texture_cone_tangent;
+  kintegrator->native_texture_cone_min_distance = native_texture_cone_min_distance;
   kintegrator->use_reflection_visibility_history = use_reflection_visibility_history;
   kintegrator->use_transmission_visibility_history = use_transmission_visibility_history;
   dscene->data.native_fog_disable_indirect = native_fog_disable_indirect;

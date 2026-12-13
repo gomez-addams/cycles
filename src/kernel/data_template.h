@@ -249,6 +249,10 @@ KERNEL_STRUCT_MEMBER(integrator, int, use_reflection_visibility_history)
 KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE
 KERNEL_STRUCT_MEMBER(integrator, int, use_transmission_visibility_history)
 KERNEL_STRUCT_MEMBER(integrator, float2, pixel_jitter)
+KERNEL_STRUCT_MEMBER(integrator, float, native_texture_cone_base)
+KERNEL_STRUCT_MEMBER(integrator, float, native_texture_cone_tangent)
+KERNEL_STRUCT_MEMBER(integrator, float, native_texture_cone_min_distance)
+KERNEL_STRUCT_MEMBER(integrator, float, native_texture_cone_padding)
 KERNEL_STRUCT_END(KernelIntegrator)
 
 /* Image. */

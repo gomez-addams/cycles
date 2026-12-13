@@ -595,6 +595,9 @@ void Scene::update_kernel_features()
   bool has_caustics_caster = false;
   bool has_caustics_light = false;
 
+  if (integrator->get_native_texture_cone_base() >= 0.0f) {
+    kernel_features |= KERNEL_FEATURE_NATIVE_TEXTURE_CONE;
+  }
   if (integrator->get_native_balanced_suns()) {
     kernel_features |= KERNEL_FEATURE_NATIVE_BALANCED_SUNS;
   }

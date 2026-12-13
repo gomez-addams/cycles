@@ -561,6 +561,17 @@ ccl_device
       mnee_vertex_count,
       is_constant_light_shader);
 
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
+    float3 cone = INTEGRATOR_STATE(state, path, native_texture_cone);
+    if (cone.y >= 0.0f) {
+      cone.x += 2.0f * cone.y * max(0.0f, sd->ray_length - cone.z);
+      /* Account for the renderer's shadow origin offset relative to the hit. */
+      cone.z = 0.5f * kernel_data.integrator.native_texture_cone_min_distance -
+               dot(ray.P - sd->P, ray.D);
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_texture_cone) = cone;
+    }
+  }
+
   if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) &&
       ls.type == LIGHT_SUN && ray.tmin < ray.tmax)
   {
@@ -703,6 +714,14 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
             object.native_surface_transmission;
         INTEGRATOR_STATE_WRITE(state, path, native_film_transmission_weight) /=
             selection_probability;
+      }
+    }
+    if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
+      float3 cone = INTEGRATOR_STATE(state, path, native_texture_cone);
+      if (cone.y >= 0.0f) {
+        cone.x += 2.0f * cone.y * max(0.0f, sd->ray_length - cone.z);
+        cone.z = sd->ray_length + 0.5f * kernel_data.integrator.native_texture_cone_min_distance;
+        INTEGRATOR_STATE_WRITE(state, path, native_texture_cone) = cone;
       }
     }
     /* Only need to modify start distance for transparent. */

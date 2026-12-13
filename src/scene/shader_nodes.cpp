@@ -4474,6 +4474,7 @@ NODE_DEFINE(LightPathNode)
   SOCKET_OUT_FLOAT(is_transmission_ray, "Is Transmission Ray");
   SOCKET_OUT_FLOAT(is_volume_scatter_ray, "Is Volume Scatter Ray");
   SOCKET_OUT_FLOAT(ray_length, "Ray Length");
+  SOCKET_OUT_FLOAT(native_texture_footprint, "Native Texture Footprint");
   SOCKET_OUT_FLOAT(ray_depth, "Ray Depth");
   SOCKET_OUT_FLOAT(diffuse_depth, "Diffuse Depth");
   SOCKET_OUT_FLOAT(glossy_depth, "Glossy Depth");
@@ -4581,6 +4582,16 @@ void LightPathNode::compile(SVMCompiler &compiler)
                       SVMNodeLightPath{
                           .path_type = NODE_LP_ray_length,
                           .out_offset = compiler.output("Ray Length"),
+                      });
+  }
+
+  out = output("Native Texture Footprint");
+  if (!out->links.empty()) {
+    compiler.add_node(this,
+                      NODE_LIGHT_PATH,
+                      SVMNodeLightPath{
+                          .path_type = NODE_LP_native_texture_footprint,
+                          .out_offset = compiler.output("Native Texture Footprint"),
                       });
   }
 

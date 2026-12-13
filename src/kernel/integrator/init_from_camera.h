@@ -195,6 +195,15 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
   /* Write camera ray to state. */
   integrator_state_write_ray(state, &ray);
   path_state_init_integrator(kg, state, sample, rng_pixel, T);
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
+    /* Camera rays are moved to the near clip. Measure native distance from
+     * the original camera plane, along this particular ray. */
+    const Transform camera = kernel_data.cam.cameratoworld;
+    const float3 camera_origin = make_float3(camera.x.w, camera.y.w, camera.z.w);
+    float3 cone = INTEGRATOR_STATE(state, path, native_texture_cone);
+    cone.z = -dot(ray.P - camera_origin, ray.D);
+    INTEGRATOR_STATE_WRITE(state, path, native_texture_cone) = cone;
+  }
   if (kernel_data.use_camera_native_fog_cones &&
       (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SAMPLED))
   {

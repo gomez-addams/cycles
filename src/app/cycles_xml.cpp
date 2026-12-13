@@ -1708,6 +1708,21 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
     }
     else if (string_iequals(node.name(), "integrator")) {
       xml_read_node(state, state.scene->integrator, node);
+      const bool texture_cone = node.attribute("native_texture_cone_base") ||
+                                node.attribute("native_texture_cone_tangent") ||
+                                node.attribute("native_texture_cone_min_distance");
+      if (texture_cone) {
+        for (const char *name : {"native_texture_cone_base", "native_texture_cone_tangent",
+                                 "native_texture_cone_min_distance"}) {
+          const xml_attribute attr = node.attribute(name);
+          const char *start = attr.value();
+          char *end = nullptr;
+          const float value = std::strtof(start, &end);
+          if (!attr || end == start || *end != '\0' || !std::isfinite(value) || value < 0.0f) {
+            throw std::invalid_argument("Native texture cone requires three finite nonnegative values.");
+          }
+        }
+      }
       if (const auto limit = node.attribute("native_surface_recursion_limit")) {
         const char *start = limit.value();
         char *end = nullptr;

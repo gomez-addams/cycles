@@ -59,6 +59,9 @@ class Integrator : public Node {
   NODE_SOCKET_API(bool, use_transmission_visibility_history)
   NODE_SOCKET_API(bool, native_fog_disable_indirect)
   NODE_SOCKET_API(bool, native_balanced_suns)
+  NODE_SOCKET_API(float, native_texture_cone_base)
+  NODE_SOCKET_API(float, native_texture_cone_tangent)
+  NODE_SOCKET_API(float, native_texture_cone_min_distance)
 
   NODE_SOCKET_API(int, ao_bounces)
   NODE_SOCKET_API(float, ao_factor)

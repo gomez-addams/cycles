@@ -98,6 +98,8 @@ CCL_NAMESPACE_BEGIN
 #define KERNEL_FEATURE_NATIVE_BALANCED_SUNS (1ULL << 38ULL)
 /* Independent light color for the native shadow-through cutoff. */
 #define KERNEL_FEATURE_NATIVE_SHADOW_THROUGH (1ULL << 39ULL)
+/* Independent native image-map cone state. */
+#define KERNEL_FEATURE_NATIVE_TEXTURE_CONE (1ULL << 41ULL)
 
 /* Shader node feature mask, to specialize shader evaluation for kernels. */
 
