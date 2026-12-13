@@ -364,11 +364,19 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
   kernel_assert(ray.tmax != 0.0f);
 
   uint visibility = path_state_ray_visibility(state);
-  if (kernel_data.integrator.use_reflection_visibility_history &&
-      INTEGRATOR_STATE(state, path, glossy_bounce) > 0 &&
-      !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_DIFFUSE_ANCESTOR))
-  {
-    visibility |= PATH_RAY_VISIBILITY_REFLECTION_HISTORY;
+  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+  if (!(path_flag & PATH_RAY_DIFFUSE_ANCESTOR)) {
+    if (path_flag & PATH_RAY_STRAIGHT_TRANSMISSION_VISIBILITY) {
+      visibility = SHADOW_CATCHER_PATH_VISIBILITY(path_flag, PATH_RAY_VISIBILITY_TRANSMIT);
+    }
+    if (path_flag & PATH_RAY_TRANSMISSION_ANCESTOR) {
+      visibility |= PATH_RAY_VISIBILITY_TRANSMISSION_HISTORY;
+    }
+    if (kernel_data.integrator.use_reflection_visibility_history &&
+        INTEGRATOR_STATE(state, path, glossy_bounce) > 0)
+    {
+      visibility |= PATH_RAY_VISIBILITY_REFLECTION_HISTORY;
+    }
   }
   const int last_isect_prim = INTEGRATOR_STATE(state, isect, prim);
   const int last_isect_object = INTEGRATOR_STATE(state, isect, object);
@@ -402,7 +410,6 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
 
   /* Setup mnee flag to signal last intersection with a caster */
   const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
-  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
 
   /* Record the first geometric hit before transmission and exclude lights. */
   const int field_depth_offset = kernel_data.film.pass_primary_hit_depth;

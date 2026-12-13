@@ -188,19 +188,24 @@ enum PathRayVisibilityFlag : uint32_t {
 
   /* Object flag checked on reflection paths when reflection history is enabled. */
   PATH_RAY_VISIBILITY_REFLECTION_DISABLED = (1U << 8U),
+  /* Object flag checked on transmission paths when visibility history is enabled. */
+  PATH_RAY_VISIBILITY_TRANSMISSION_DISABLED = (1U << 9U),
 
   /* Special flag to tag unaligned BVH nodes.
    * Only set and used in BVH nodes to distinguish how to interpret bounding box information stored
    * in the node (either it should be intersected as AABB or as OBB). */
   PATH_RAY_VISIBILITY_NODE_UNALIGNED = (1U << 15U),
   /* Traversal constraint, never included in object or node visibility. */
+  PATH_RAY_VISIBILITY_TRANSMISSION_HISTORY = (1U << 30U),
   PATH_RAY_VISIBILITY_REFLECTION_HISTORY = (1U << 31U),
 };
 
 /* Shared by software traversal and MetalRT candidate callbacks. */
-#define PATH_RAY_REFLECTION_HISTORY_EXCLUDES(ray_visibility, object_visibility) \
-  (((ray_visibility) & PATH_RAY_VISIBILITY_REFLECTION_HISTORY) && \
-   ((object_visibility) & PATH_RAY_VISIBILITY_REFLECTION_DISABLED))
+#define PATH_RAY_VISIBILITY_HISTORY_EXCLUDES(ray_visibility, object_visibility) \
+  ((((ray_visibility) & PATH_RAY_VISIBILITY_REFLECTION_HISTORY) && \
+    ((object_visibility) & PATH_RAY_VISIBILITY_REFLECTION_DISABLED)) || \
+   (((ray_visibility) & PATH_RAY_VISIBILITY_TRANSMISSION_HISTORY) && \
+    ((object_visibility) & PATH_RAY_VISIBILITY_TRANSMISSION_DISABLED)))
 
 /* Stored as uint8_t in the integrator state. */
 static_assert(PATH_RAY_VISIBILITY_ALL <= 0xff);
@@ -314,6 +319,11 @@ enum PathRayFlag : uint32_t {
 
   /* Last surface continuation used the authored native straight recursion budget. */
   PATH_RAY_NATIVE_STRAIGHT = (1U << 28U),
+
+  /* Current straight transmission segment, used only for native hit visibility. */
+  PATH_RAY_STRAIGHT_TRANSMISSION_VISIBILITY = (1U << 29U),
+  /* A straight or bent transmission event has occurred on this path. */
+  PATH_RAY_TRANSMISSION_ANCESTOR = (1U << 30U),
 };
 
 // 8bit enum, just in case we need to move more variables in it

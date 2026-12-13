@@ -323,7 +323,7 @@ inline TReturnType metalrt_visibility_test(
 
   const uint object_visibility = kernel_data_fetch(objects, object).visibility;
   if ((object_visibility & payload.visibility) == 0 ||
-      PATH_RAY_REFLECTION_HISTORY_EXCLUDES(payload.visibility, object_visibility))
+      PATH_RAY_VISIBILITY_HISTORY_EXCLUDES(payload.visibility, object_visibility))
   {
     result.accept = false;
     result.continue_search = true;
@@ -447,7 +447,7 @@ __intersection__tri(constant KernelParamsMetal &launch_params_metal [[buffer(1)]
 
   const uint object_visibility = kernel_data_fetch(objects, object).visibility;
   if ((object_visibility & payload.visibility) == 0 ||
-      PATH_RAY_REFLECTION_HISTORY_EXCLUDES(payload.visibility, object_visibility))
+      PATH_RAY_VISIBILITY_HISTORY_EXCLUDES(payload.visibility, object_visibility))
   {
     result.accept = false;
     return result;

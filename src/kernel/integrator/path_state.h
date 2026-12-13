@@ -152,6 +152,9 @@ ccl_device_inline void path_state_next(KernelGlobals kg,
   /* ray through transparent keeps same flags from previous ray and is
    * not counted as a regular bounce, transparent has separate max */
   if (label & (LABEL_TRANSPARENT | LABEL_RAY_PORTAL)) {
+    if (kernel_data.integrator.use_transmission_visibility_history && !(label & LABEL_RAY_PORTAL)) {
+      flag |= PATH_RAY_STRAIGHT_TRANSMISSION_VISIBILITY | PATH_RAY_TRANSMISSION_ANCESTOR;
+    }
     const int transparent_bounce = INTEGRATOR_STATE(state, path, transparent_bounce) + 1;
 
     flag |= PATH_RAY_TRANSPARENT;
@@ -190,7 +193,7 @@ ccl_device_inline void path_state_next(KernelGlobals kg,
   visibility = PATH_RAY_VISIBILITY_NONE;
   flag &= ~(PATH_RAY_REFLECT | PATH_RAY_SINGULAR | PATH_RAY_TRANSPARENT |
             PATH_RAY_IMPORTANCE_BAKE | PATH_RAY_MIS_SKIP | PATH_RAY_MIS_HAD_TRANSMISSION |
-            PATH_RAY_NATIVE_STRAIGHT);
+            PATH_RAY_NATIVE_STRAIGHT | PATH_RAY_STRAIGHT_TRANSMISSION_VISIBILITY);
 
 #ifdef __VOLUME__
   if (label & LABEL_VOLUME_SCATTER) {
@@ -239,6 +242,9 @@ ccl_device_inline void path_state_next(KernelGlobals kg,
       kernel_assert(label & LABEL_TRANSMIT);
 
       visibility |= PATH_RAY_VISIBILITY_TRANSMIT;
+      if (kernel_data.integrator.use_transmission_visibility_history) {
+        flag |= PATH_RAY_TRANSMISSION_ANCESTOR;
+      }
 
       if (!(label & LABEL_TRANSMIT_TRANSPARENT)) {
         flag &= ~PATH_RAY_TRANSPARENT_BACKGROUND;

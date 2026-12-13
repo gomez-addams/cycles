@@ -66,7 +66,7 @@ ccl_device_inline bool native_plane_intersect(KernelGlobals kg,
   const KernelNativePlane plane = kernel_data_fetch(native_planes, prim);
   const uint object_visibility = kernel_data_fetch(objects, plane.object).visibility;
   if (!(object_visibility & visibility) ||
-      PATH_RAY_REFLECTION_HISTORY_EXCLUDES(visibility, object_visibility) ||
+      PATH_RAY_VISIBILITY_HISTORY_EXCLUDES(visibility, object_visibility) ||
       (ray->self.object == plane.object && ray->self.prim == prim) ||
       (ray->self.light_object == plane.object && ray->self.light_prim == prim) ||
       intersection_skip_shadow_link_objects(kg, ray->self.light_object, plane.object) ||

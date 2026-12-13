@@ -882,7 +882,9 @@ static void xml_read_native_plane(const XMLReadState &state, const xml_node node
     visibility = object ? object->get_visibility() : PATH_RAY_VISIBILITY_OBJECT_ALL;
   }
   xml_read_int(&visibility, node, "visibility");
-  if (visibility & ~(PATH_RAY_VISIBILITY_OBJECT_ALL | PATH_RAY_VISIBILITY_REFLECTION_DISABLED)) {
+  if (visibility & ~(PATH_RAY_VISIBILITY_OBJECT_ALL | PATH_RAY_VISIBILITY_REFLECTION_DISABLED |
+                     PATH_RAY_VISIBILITY_TRANSMISSION_DISABLED))
+  {
     throw std::invalid_argument("Invalid analytic plane visibility.");
   }
 
