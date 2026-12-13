@@ -910,6 +910,7 @@ static void options_parse(const int argc, const char **argv)
     printf("Projection: central_cylindrical_clip_v\n");
     printf("Projection: central_cylindrical_clip_v_alpha\n");
     printf("Shader: native_direct_specular\n");
+    printf("Shader: native_mapped_direct_specular\n");
     printf("XML: reflection_visibility_history_v2\n");
     printf("XML: transmission_visibility_history\n");
     printf("Camera: native_pinhole_projection\n");

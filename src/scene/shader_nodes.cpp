@@ -6673,6 +6673,8 @@ NODE_DEFINE(OutputNode)
   SOCKET_IN_CLOSURE(volume, "Volume");
   SOCKET_IN_VECTOR(displacement, "Displacement", zero_float3());
   SOCKET_IN_NORMAL(normal, "Normal", zero_float3());
+  SOCKET_IN_FLOAT(native_specular_strength, "Native Specular Strength", 1.0f);
+  SOCKET_IN_NORMAL(native_specular_normal, "Native Specular Normal", zero_float3());
 
   return type;
 }
@@ -6684,7 +6686,20 @@ OutputNode::OutputNode() : ShaderNode(get_node_type())
 
 void OutputNode::compile(SVMCompiler &compiler)
 {
-  if (compiler.output_type() == SHADER_TYPE_DISPLACEMENT) {
+  if (compiler.output_type() == SHADER_TYPE_SURFACE) {
+    if (input("Native Specular Strength")->link || get_native_specular_strength() != 1.0f ||
+        input("Native Specular Normal")->link || !is_zero(get_native_specular_normal()))
+    {
+      compiler.add_node(
+          this,
+          NODE_SET_NATIVE_SPECULAR_INPUTS,
+          SVMNodeSetNativeSpecularInputs{
+              .strength = compiler.input_float("Native Specular Strength"),
+              .normal = compiler.input_float3("Native Specular Normal"),
+          });
+    }
+  }
+  else if (compiler.output_type() == SHADER_TYPE_DISPLACEMENT) {
     ShaderInput *displacement_in = input("Displacement");
 
     if (displacement_in->link) {

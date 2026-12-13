@@ -283,6 +283,12 @@ static void xml_read_shader_graph(XMLReadState &state, Shader *shader, const xml
 
         /* connect */
         if (output && input) {
+          if (state.scene->params.shadingsystem != SHADINGSYSTEM_SVM &&
+              (input == graph->output()->input("Native Specular Strength") ||
+               input == graph->output()->input("Native Specular Normal")))
+          {
+            throw std::invalid_argument("Mapped direct specular requires the SVM shading system.");
+          }
           graph->connect(output, input);
         }
       }

@@ -998,6 +998,8 @@ enum ShaderRuntimeFlag {
   SR_RAY_PORTAL = (1 << 12),
   /* BSDF has dispersion. */
   SR_BSDF_HAS_DISPERSION = (1 << 13),
+  /* Surface graph supplied per-hit inputs for the direct-only highlight. */
+  SR_NATIVE_SPECULAR_INPUTS = (1 << 14),
 
   /* Flags that indicate the presence of closures. */
   SR_CLOSURE_FLAG = (SR_EMISSION | SR_BSDF | SR_BSDF_HAS_EVAL | SR_BSSRDF | SR_HOLDOUT |
@@ -1171,6 +1173,9 @@ struct ccl_align(SHADER_DATA_ALIGNMENT) ShaderData {
    * emission and shadow transparency with MAX_CLOSURE 0. */
   Spectrum closure_emission_background;
   Spectrum closure_transparent_extinction;
+
+  /* Optional direct highlight normal in XYZ and strength in W. */
+  float4 native_specular_inputs;
 
   /* At the end so we can adjust size in ShaderDataTinyStorage. */
   struct ShaderClosure closure[MAX_CLOSURE];

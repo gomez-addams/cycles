@@ -940,6 +940,14 @@ struct SVMNodeClosureWeight {
 static_assert(alignof(SVMNodeClosureWeight) <= alignof(uint));
 static_assert(sizeof(SVMNodeClosureWeight) % sizeof(uint) == 0);
 
+/* NODE_SET_NATIVE_SPECULAR_INPUTS */
+struct SVMNodeSetNativeSpecularInputs {
+  SVMInputFloat strength;
+  SVMInputFloat3 normal;
+};
+static_assert(alignof(SVMNodeSetNativeSpecularInputs) <= alignof(uint));
+static_assert(sizeof(SVMNodeSetNativeSpecularInputs) % sizeof(uint) == 0);
+
 /* NODE_CLOSURE_SET_NORMAL */
 struct SVMNodeClosureSetNormal {
   SVMStackOffset direction_offset;

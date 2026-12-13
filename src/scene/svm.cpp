@@ -1133,14 +1133,26 @@ void SVMCompiler::compile_type(Shader *shader, ShaderGraph *graph, ShaderType ty
         break;
     }
 
+    if (type == SHADER_TYPE_SURFACE) {
+      /* The direct highlight is evaluated independently of BSDF closure weights. */
+      ShaderNodeSet dependencies;
+      find_dependencies(dependencies, state.nodes_done, output->input("Native Specular Strength"));
+      find_dependencies(dependencies, state.nodes_done, output->input("Native Specular Normal"));
+      generate_svm_nodes(dependencies, &state);
+      generate_node(output, state.nodes_done);
+      state.nodes_done.insert(output);
+      state.nodes_done_flag[output->id] = true;
+    }
+
     if (clin->link) {
       generate_multi_closure(clin->link->parent, clin->link->parent, &state);
     }
 
-    /* compile output node */
-    current_node = output;
-    output->compile(*this);
-    current_node = nullptr;
+    if (type != SHADER_TYPE_SURFACE) {
+      current_node = output;
+      output->compile(*this);
+      current_node = nullptr;
+    }
 
     if (!state.aov_nodes.empty()) {
       /* AOV passes are only written if the object is directly visible, so

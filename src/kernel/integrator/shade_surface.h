@@ -328,12 +328,21 @@ ccl_device_inline Spectrum integrate_surface_native_specular(KernelGlobals kg,
   const bool is_sun = ls->type == LIGHT_SUN;
   const float3 light_offset = is_sun ? -light.co : light.co - sd->P;
   const float3 light_direction = is_sun ? light_offset : safe_normalize(light_offset);
-  if (dot(sd->N, light_direction) <= 0.0f) {
+  float3 normal = sd->N;
+  float strength = 1.0f;
+  if (sd->runtime_flag & SR_NATIVE_SPECULAR_INPUTS) {
+    const float3 mapped_normal = make_float3(sd->native_specular_inputs);
+    if (!is_zero(mapped_normal)) {
+      normal = mapped_normal;
+    }
+    strength = sd->native_specular_inputs.w;
+  }
+  if (strength == 0.0f || dot(normal, light_direction) <= 0.0f) {
     return zero_spectrum();
   }
 
   const float3 half_vector = sd->wi + light_direction;
-  const float normal_half = dot(sd->N, half_vector);
+  const float normal_half = dot(normal, half_vector);
   if (normal_half <= 0.0f) {
     return zero_spectrum();
   }
@@ -360,7 +369,7 @@ ccl_device_inline Spectrum integrate_surface_native_specular(KernelGlobals kg,
     const float area = M_PI_F * sqr(light.spot.radius);
     light_weight = ls->eval_fac * area / (ls->pdf_selection * sqr(ls->t));
   }
-  return rgb_to_spectrum(color) * (lobe * M_1_PI_F * light_weight);
+  return rgb_to_spectrum(color) * (strength * lobe * M_1_PI_F * light_weight);
 }
 
 /* Path tracing: sample point on light and evaluate light shader, then

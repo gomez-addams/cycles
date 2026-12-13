@@ -218,6 +218,8 @@ class OutputNode : public ShaderNode {
   NODE_SOCKET_API(Node *, volume)
   NODE_SOCKET_API(float3, displacement)
   NODE_SOCKET_API(float3, normal)
+  NODE_SOCKET_API(float, native_specular_strength)
+  NODE_SOCKET_API(float3, native_specular_normal)
 
   /* Don't allow output node de-duplication. */
   bool equals(const ShaderNode & /*other*/) override
