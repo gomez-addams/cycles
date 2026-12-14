@@ -103,6 +103,23 @@ struct FresnelF82Tint {
   Spectrum b;
 };
 
+struct NativeMirrorImportance {
+  float reflectivity;
+  float threshold;
+  int depth_limit;
+  float one_minus_cos_angle;
+  float3 cone_axis;
+};
+
+struct NativeDielectric {
+  uint medium;
+  float transparency;
+  float threshold;
+};
+
+/* Sharp projected mirrors use the stored axis without spreading the ray. */
+#define NATIVE_PROJECTED_MIRROR_AXIS_ONLY -1.0f
+
 struct MicrofacetBsdf {
   SHADER_CLOSURE_BASE;
 
@@ -115,7 +132,7 @@ struct MicrofacetBsdf {
   float energy_scale;
 
   /* Fresnel model to apply, as well as the extra data for it.
-   * For NONE and DIELECTRIC, no extra storage is needed, so the pointer is nullptr for them. */
+   * Plain GGX mirrors can store NativeMirrorImportance here when the Fresnel model is NONE. */
   int fresnel_type;
   bool allow_same_side_transmission;
   ccl_private void *fresnel;
@@ -1190,6 +1207,7 @@ ccl_device int bsdf_microfacet_ggx_setup(ccl_private MicrofacetBsdf *bsdf)
   bsdf->alpha_y = saturatef(bsdf->alpha_y);
 
   bsdf->fresnel_type = MicrofacetFresnel::NONE;
+  bsdf->fresnel = nullptr;
   bsdf->energy_scale = 1.0f;
   bsdf->type = CLOSURE_BSDF_MICROFACET_GGX_ID;
 
@@ -1204,6 +1222,7 @@ ccl_device int bsdf_microfacet_ggx_refraction_setup(
   bsdf->alpha_y = saturatef(bsdf->alpha_y);
 
   bsdf->fresnel_type = MicrofacetFresnel::NONE;
+  bsdf->fresnel = nullptr;
   bsdf->energy_scale = 1.0f;
   bsdf->type = CLOSURE_BSDF_MICROFACET_GGX_REFRACTION_ID;
 
@@ -1225,6 +1244,18 @@ ccl_device int bsdf_microfacet_ggx_glass_setup(ccl_private MicrofacetBsdf *bsdf)
 ccl_device void bsdf_microfacet_blur(ccl_private ShaderClosure *sc, const float roughness)
 {
   ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)sc;
+  if (bsdf->type == CLOSURE_BSDF_MICROFACET_GGX_ID &&
+      bsdf->fresnel_type == MicrofacetFresnel::NONE && bsdf->fresnel)
+  {
+    const ccl_private NativeMirrorImportance *mirror =
+        (const ccl_private NativeMirrorImportance *)bsdf->fresnel;
+    if (mirror->one_minus_cos_angle > 0.0f ||
+        mirror->one_minus_cos_angle == NATIVE_PROJECTED_MIRROR_AXIS_ONLY)
+    {
+      /* Use the mirror's own direction after the singular event. */
+      return;
+    }
+  }
   if (CLOSURE_IS_REFRACTION(bsdf->type) && bsdf->allow_same_side_transmission) {
     /* The opted-in interface describes a single deterministic Snell ray. */
     return;

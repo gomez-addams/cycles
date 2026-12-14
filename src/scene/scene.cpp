@@ -373,14 +373,30 @@ void Scene::device_update(Device *device_, Progress &progress)
   integrator->device_update(device, &dscene, this);
 
   /* Enabled lights are known only after light sync. A partial cycle would
-   * give some suns extra weight when replaying XML with a new sample count. */
-  if (dscene.data.kernel_features & KERNEL_FEATURE_NATIVE_BALANCED_SUNS) {
+   * give some lights extra weight when replaying XML with a new sample count. */
+  const uint64_t balanced = KERNEL_FEATURE_NATIVE_BALANCED_SUNS |
+                            KERNEL_FEATURE_NATIVE_BALANCED_SPOTS;
+  if (dscene.data.kernel_features & balanced) {
     const int count = dscene.data.integrator.num_lights;
     const int samples = integrator->get_aa_samples();
     if (count < 2 || samples <= 0 || samples % count != 0 ||
         integrator->get_use_sample_subset() || integrator->get_use_adaptive_sampling())
     {
-      dscene.data.kernel_features &= ~KERNEL_FEATURE_NATIVE_BALANCED_SUNS;
+      dscene.data.kernel_features &= ~balanced;
+    }
+  }
+  if (dscene.data.kernel_features & KERNEL_FEATURE_NATIVE_BALANCED_SPOTS) {
+    for (const Object *object : objects) {
+      const Geometry *geometry = object->get_geometry();
+      if (geometry->is_light()) {
+        const Light *light = static_cast<const Light *>(geometry);
+        if (light->get_is_enabled() &&
+            (!light->is_spot_light() || static_cast<const SpotLight *>(light)->get_radius() != 0.0f))
+        {
+          dscene.data.kernel_features &= ~KERNEL_FEATURE_NATIVE_BALANCED_SPOTS;
+          break;
+        }
+      }
     }
   }
 
@@ -600,9 +616,22 @@ void Scene::update_kernel_features()
     if (integrator->get_use_native_light_receiver()) {
       kernel_features |= KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER;
     }
+    if (integrator->get_use_native_projected_mirrors()) {
+      kernel_features |= KERNEL_FEATURE_NATIVE_PROJECTED_MIRRORS;
+    }
+    if (integrator->get_use_native_caustics_shadows()) {
+      kernel_features |= KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS;
+    }
+    if (integrator->get_use_native_projected_dielectrics()) {
+      kernel_features |= KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS |
+                         KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE;
+    }
   }
   if (integrator->get_native_balanced_suns()) {
     kernel_features |= KERNEL_FEATURE_NATIVE_BALANCED_SUNS;
+  }
+  if (integrator->get_native_balanced_spots()) {
+    kernel_features |= KERNEL_FEATURE_NATIVE_BALANCED_SPOTS;
   }
   if (native_fog_sampling.max_steps > 0.0f) {
     kernel_features |= KERNEL_FEATURE_NATIVE_FOG_SAMPLED;
@@ -618,9 +647,15 @@ void Scene::update_kernel_features()
     }
   }
 
+  if (!native_cap_owners.empty()) {
+    kernel_features |= KERNEL_FEATURE_NATIVE_CAP_OWNERS;
+  }
   bool has_native_shadow_through = false;
   bool has_clouds = false;
   for (Object *object : objects) {
+    if (object->native_cap) {
+      kernel_features |= KERNEL_FEATURE_NATIVE_CAP_MINIMUM;
+    }
     if (object->native_bounded_mist &&
         (object->native_bounded_mist->volume.native_fog_flags & NATIVE_VOLUME_CLOUDS))
     {
@@ -683,7 +718,11 @@ void Scene::update_kernel_features()
       kernel_features |= KERNEL_FEATURE_SHADOW_LINKING;
     }
   }
-  if (has_native_shadow_through && (!native_global_volumes.empty() || has_clouds)) {
+  if (has_native_shadow_through &&
+      (!native_global_volumes.empty() || has_clouds ||
+       (kernel_features & (KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS |
+                           KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS))))
+  {
     kernel_features |= KERNEL_FEATURE_NATIVE_SHADOW_THROUGH;
   }
 

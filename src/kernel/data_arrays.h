@@ -24,6 +24,9 @@ KERNEL_DATA_ARRAY(float2, prim_time)
 /* objects */
 KERNEL_DATA_ARRAY(KernelObject, objects)
 KERNEL_DATA_ARRAY(KernelNativePlane, native_planes)
+KERNEL_DATA_ARRAY(KernelNativeDisc, native_discs)
+KERNEL_DATA_ARRAY(KernelNativeCap, native_caps)
+KERNEL_DATA_ARRAY(int4, native_cap_owners)
 KERNEL_DATA_ARRAY(KernelNativeGlobalVolume, native_global_volumes)
 KERNEL_DATA_ARRAY(float, native_volume_data)
 KERNEL_DATA_ARRAY(Transform, object_motion_pass)
@@ -45,6 +48,7 @@ KERNEL_DATA_ARRAY(packed_float3, tri_verts)
 
 /* curves */
 KERNEL_DATA_ARRAY(KernelCurve, curves)
+KERNEL_DATA_ARRAY(KernelNativeStrandUV, native_strand_uv)
 KERNEL_DATA_ARRAY(float4, curve_keys)
 KERNEL_DATA_ARRAY(KernelCurveSegment, curve_segments)
 

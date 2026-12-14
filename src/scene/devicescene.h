@@ -31,6 +31,7 @@ class DeviceScene {
   device_vector<packed_float3> tri_verts;
 
   device_vector<KernelCurve> curves;
+  device_vector<KernelNativeStrandUV> native_strand_uv;
   device_vector<float4> curve_keys;
   device_vector<KernelCurveSegment> curve_segments;
 
@@ -41,6 +42,9 @@ class DeviceScene {
   /* objects */
   device_vector<KernelObject> objects;
   device_vector<KernelNativePlane> native_planes;
+  device_vector<KernelNativeDisc> native_discs;
+  device_vector<KernelNativeCap> native_caps;
+  device_vector<int4> native_cap_owners;
   device_vector<KernelNativeGlobalVolume> native_global_volumes;
   device_vector<float> native_volume_data;
   device_vector<Transform> object_motion_pass;

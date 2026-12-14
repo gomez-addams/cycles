@@ -80,7 +80,11 @@ ccl_device_forceinline bool point_intersect(KernelGlobals kg,
                            motion_point(kg, object, prim, time) :
                            kernel_data_fetch(points, position_offset + prim);
 
-  if (!point_intersect_test(point, ray_P, ray_D, ray_tmin, ray_tmax, &isect->t)) {
+  const bool closed = (kernel_data_fetch(objects, object).native_fog_flags & NATIVE_CLOSED_SPHERE) != 0;
+  const bool hit = closed ?
+                       point_intersect_test<false>(point, ray_P, ray_D, ray_tmin, ray_tmax, &isect->t) :
+                       point_intersect_test(point, ray_P, ray_D, ray_tmin, ray_tmax, &isect->t);
+  if (!hit) {
     return false;
   }
 

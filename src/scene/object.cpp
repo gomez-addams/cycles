@@ -114,6 +114,7 @@ NODE_DEFINE(Object)
   SOCKET_COLOR(native_fog_direct, "Native Fog Direct", zero_float3());
   SOCKET_COLOR(native_fog_positional_tint, "Native Fog Positional Tint", zero_float3());
   SOCKET_BOOLEAN(native_raydiosity_receiver, "Native Raydiosity Receiver", false);
+  SOCKET_BOOLEAN(native_receive_shadows, "Native Receive Shadows", true);
   SOCKET_BOOLEAN(native_fog_sampled, "Native Fog Sampled", false);
   SOCKET_BOOLEAN(native_fog_logarithmic, "Native Fog Logarithmic", true);
   SOCKET_BOOLEAN(native_fog_surface_stack, "Native Fog Surface Stack", true);
@@ -630,6 +631,7 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
                              (ob->native_fog_sampled ? NATIVE_FOG_SAMPLED : 0) |
                              (ob->native_fog_surface_stack ? NATIVE_FOG_SURFACE_STACK : 0) |
                              (ob->native_shadow_two_sided == 1 ? NATIVE_SHADOW_TWO_SIDED : 0) |
+                             (ob->is_closed_sphere ? NATIVE_CLOSED_SPHERE : 0) |
                              (ob->native_raydiosity_receiver ? NATIVE_RAYDIOSITY_RECEIVER : 0);
   kobject.native_fog_reflection_offset = NATIVE_FOG_NO_REFLECTION;
   if (ob->native_bounded_mist) {
@@ -811,6 +813,12 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
   if (ob->use_holdout) {
     flag |= SD_OBJECT_HOLDOUT_MASK;
   }
+  if (!ob->native_receive_shadows) {
+    flag |= SD_OBJECT_NO_RECEIVE_SHADOWS;
+  }
+  if (ob->native_disc && ob->native_disc->inner_radius_squared >= 0.0f) {
+    flag |= SD_OBJECT_NATIVE_DISC_RIM;
+  }
   state->object_flag[ob->index] = flag;
 
   /* Have curves. */
@@ -939,8 +947,8 @@ static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene
     else if (!entry.haze.empty()) {
       data_size += entry.haze.size();
     }
-    else if (!is_zero(entry.fog_ambient) || !is_zero(entry.fog_direct) ||
-             !is_zero(entry.fog_positional_tint))
+    if (!is_zero(entry.fog_ambient) || !is_zero(entry.fog_direct) ||
+        !is_zero(entry.fog_positional_tint))
     {
       data_size += NATIVE_FOG_REFLECTION_SIZE;
     }
@@ -1029,8 +1037,8 @@ static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene
         std::copy(entry.haze.begin(), entry.haze.end(), data + offset);
         offset += entry.haze.size();
       }
-      else if (!is_zero(entry.fog_ambient) || !is_zero(entry.fog_direct) ||
-               !is_zero(entry.fog_positional_tint))
+      if (!is_zero(entry.fog_ambient) || !is_zero(entry.fog_direct) ||
+          !is_zero(entry.fog_positional_tint))
       {
         volumes[i].native_fog_reflection_offset = offset;
         write_rgb(entry.fog_ambient);
@@ -1135,8 +1143,16 @@ void ObjectManager::device_update_transforms(DeviceScene *dscene, Scene *scene, 
 
   dscene->objects.copy_to_device_if_modified();
   size_t num_native_planes = 0;
+  size_t num_native_discs = 0;
+  size_t num_native_caps = 0;
+  bool have_native_disc_rims = false;
   for (const Object *object : scene->objects) {
     num_native_planes += object->is_native_plane;
+    num_native_caps += bool(object->native_cap);
+    if (object->native_disc) {
+      ++num_native_discs;
+      have_native_disc_rims |= object->native_disc->inner_radius_squared >= 0.0f;
+    }
   }
   dscene->data.bvh.num_native_planes = int(num_native_planes);
   if (num_native_planes) {
@@ -1155,6 +1171,51 @@ void ObjectManager::device_update_transforms(DeviceScene *dscene, Scene *scene, 
   }
   else {
     dscene->native_planes.free();
+  }
+
+  dscene->data.bvh.num_native_discs = int(num_native_discs);
+  dscene->data.bvh.have_native_disc_rims = have_native_disc_rims;
+  if (num_native_discs) {
+    KernelNativeDisc *discs = dscene->native_discs.alloc(num_native_discs);
+    for (const Object *object : scene->objects) {
+      if (object->native_disc) {
+        *discs = *object->native_disc;
+        discs->object = object->index;
+        ++discs;
+      }
+    }
+    dscene->native_discs.copy_to_device();
+  }
+  else {
+    dscene->native_discs.free();
+  }
+
+  dscene->data.bvh.num_native_caps = int(num_native_caps);
+  if (num_native_caps) {
+    KernelNativeCap *caps = dscene->native_caps.alloc(num_native_caps);
+    for (const Object *object : scene->objects) {
+      if (object->native_cap) {
+        *caps = *object->native_cap;
+        caps->object = object->index;
+        ++caps;
+      }
+    }
+    dscene->native_caps.copy_to_device();
+  }
+  else {
+    dscene->native_caps.free();
+  }
+  const size_t num_native_cap_owners = scene->native_cap_owners.size();
+  dscene->data.bvh.num_native_cap_owners = int(num_native_cap_owners);
+  if (num_native_cap_owners) {
+    int4 *owners = dscene->native_cap_owners.alloc(num_native_cap_owners);
+    for (const Scene::NativeCapOwner &owner : scene->native_cap_owners) {
+      *owners++ = make_int4(owner.pixel, owner.winner->index, owner.loser->index, 0);
+    }
+    dscene->native_cap_owners.copy_to_device();
+  }
+  else {
+    dscene->native_cap_owners.free();
   }
   if (state.need_motion == Scene::MOTION_PASS ||
       state.need_motion == Scene::MOTION_PASS_INTERACTIVE)
@@ -1211,6 +1272,13 @@ void ObjectManager::device_update(Device *device,
   if (scene->objects.empty()) {
     dscene->data.bvh.num_native_planes = 0;
     dscene->native_planes.free();
+    dscene->data.bvh.num_native_discs = 0;
+    dscene->data.bvh.have_native_disc_rims = 0;
+    dscene->native_discs.free();
+    dscene->data.bvh.num_native_caps = 0;
+    dscene->native_caps.free();
+    dscene->data.bvh.num_native_cap_owners = 0;
+    dscene->native_cap_owners.free();
     array<uint> object_haze_offsets;
     device_update_native_volumes(dscene, scene, object_haze_offsets);
     return;
@@ -1535,6 +1603,9 @@ void ObjectManager::device_free(Device * /*unused*/, DeviceScene *dscene, bool f
 {
   dscene->objects.free_if_need_realloc(force_free);
   dscene->native_planes.free_if_need_realloc(force_free);
+  dscene->native_discs.free_if_need_realloc(force_free);
+  dscene->native_caps.free_if_need_realloc(force_free);
+  dscene->native_cap_owners.free_if_need_realloc(force_free);
   dscene->native_global_volumes.free_if_need_realloc(force_free);
   dscene->native_volume_data.free_if_need_realloc(force_free);
   dscene->object_motion_pass.free_if_need_realloc(force_free);

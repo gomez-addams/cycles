@@ -24,7 +24,13 @@
 ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
                                                      const ccl_private Ray *ray,
                                                      ccl_private Intersection *isect,
-                                                     const uint visibility)
+                                                     const uint visibility,
+                                                     const float2 cap_near
+#ifdef BVH_EXCLUDE_OBJECT
+                                                     ,
+                                                     const int excluded_object
+#endif
+)
 {
   /* todo:
    * - test if pushing distance on the stack helps (for non shadow rays)
@@ -46,6 +52,12 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
   float3 dir = bvh_clamp_direction(ray->D);
   float3 idir = bvh_inverse_direction(dir);
   const float tmin = ray->tmin;
+  /* Below the native local floor, a compressed cap can be visible before
+   * the usual world tmin. Only widen node traversal, keeping every other
+   * primitive's original cutoff. */
+  const float node_tmin = cap_near.y > 0.0f && cap_near.y <= 1.0e-6f ?
+                              min(tmin, cap_near.x) :
+                              tmin;
   int object = OBJECT_NONE;
 
   isect->t = ray->tmax;
@@ -57,7 +69,9 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
   /* An all-object probe needs the nearest surface, including opaque-only casters.
    * Only a shadow occlusion query may stop at the first primitive. */
   const bool opaque_shadow = (visibility & PATH_RAY_VISIBILITY_SHADOW_OPAQUE) != 0 &&
-                             visibility != PATH_RAY_VISIBILITY_OBJECT_ALL;
+                             visibility != PATH_RAY_VISIBILITY_OBJECT_ALL &&
+                             !(visibility == PATH_RAY_VISIBILITY_SHADOW &&
+                               (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS));
 
   /* traversal loop */
   do {
@@ -75,7 +89,7 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
                                          dir,
 #endif
                                          idir,
-                                         tmin,
+                                         node_tmin,
                                          isect->t,
                                          node_addr,
                                          visibility,
@@ -130,6 +144,11 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
             const int prim_object = (object == OBJECT_NONE) ?
                                         kernel_data_fetch(prim_object, prim_addr) :
                                         object;
+#ifdef BVH_EXCLUDE_OBJECT
+            if (prim_object == excluded_object) {
+              continue;
+            }
+#endif
             const int prim = kernel_data_fetch(prim_index, prim_addr);
             if ((visibility & (PATH_RAY_VISIBILITY_REFLECTION_HISTORY |
                                PATH_RAY_VISIBILITY_TRANSMISSION_HISTORY)) &&
@@ -150,16 +169,25 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
 
             switch (type & PRIMITIVE_ALL) {
               case PRIMITIVE_TRIANGLE: {
+                float3 rim_hit;
+                const float cap_tmin = intersection_native_cap_tmin(
+                    kg, ray, prim_object, prim, tmin, cap_near);
+                const float triangle_tmin = intersection_native_disc_tmin(
+                    kg, ray, visibility, prim_object, prim, cap_tmin, isect->t, &rim_hit);
+                if (triangle_tmin >= FLT_MAX) {
+                  continue;
+                }
                 if (triangle_intersect(kg,
                                        isect,
                                        P,
                                        dir,
-                                       tmin,
+                                       triangle_tmin,
                                        isect->t,
                                        visibility,
                                        prim_object,
                                        prim,
-                                       prim_addr))
+                                       prim_addr,
+                                       rim_hit))
                 {
                   /* shadow ray early termination */
                   if (opaque_shadow) {
@@ -196,6 +224,11 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
               case PRIMITIVE_MOTION_CURVE_RIBBON:
               case PRIMITIVE_CURVE_THICK_LINEAR:
               case PRIMITIVE_MOTION_CURVE_THICK_LINEAR: {
+                if ((kernel_data_fetch(prim_visibility, prim_addr) & visibility) == 0 &&
+                    kernel_data_fetch(curves, prim).native_strand_uv != NATIVE_STRAND_ORDINARY_CURVE)
+                {
+                  continue;
+                }
                 if ((type & PRIMITIVE_MOTION) && kernel_data.bvh.use_bvh_steps) {
                   const float2 prim_time = kernel_data_fetch(prim_time, prim_addr);
                   if (ray->time < prim_time.x || ray->time > prim_time.y) {
@@ -295,13 +328,16 @@ ccl_device_noinline bool BVH_FUNCTION_FULL_NAME(BVH)(KernelGlobals kg,
   return (isect->prim != PRIM_NONE);
 }
 
+#ifndef BVH_EXCLUDE_OBJECT
 ccl_device_inline bool BVH_FUNCTION_NAME(KernelGlobals kg,
                                          const ccl_private Ray *ray,
                                          ccl_private Intersection *isect,
-                                         const uint visibility)
+                                         const uint visibility,
+                                         const float2 cap_near)
 {
-  return BVH_FUNCTION_FULL_NAME(BVH)(kg, ray, isect, visibility);
+  return BVH_FUNCTION_FULL_NAME(BVH)(kg, ray, isect, visibility, cap_near);
 }
+#endif
 
 #undef BVH_FUNCTION_NAME
 #undef BVH_FUNCTION_FEATURES

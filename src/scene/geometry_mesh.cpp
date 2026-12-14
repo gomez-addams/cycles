@@ -4,6 +4,8 @@
 
 #include "bvh/bvh.h"
 
+#include <algorithm>
+
 #include "device/device.h"
 
 #include "scene/attribute.h"
@@ -33,6 +35,7 @@ void GeometryManager::device_update_mesh(Device * /*unused*/,
 
   size_t curve_size = 0;
   size_t curve_segment_size = 0;
+  size_t native_uv_count = 0;
 
   size_t point_size = 0;
 
@@ -45,6 +48,7 @@ void GeometryManager::device_update_mesh(Device * /*unused*/,
     else if (geom->is_hair()) {
       Hair *hair = static_cast<Hair *>(geom);
 
+      native_uv_count += hair->native_strand_uv.size();
       curve_size += hair->num_curves();
       curve_segment_size += hair->num_segments();
     }
@@ -91,6 +95,9 @@ void GeometryManager::device_update_mesh(Device * /*unused*/,
     dscene->tri_vindex.copy_to_device_if_modified();
   }
 
+  KernelNativeStrandUV *native_uv = native_uv_count != 0 ?
+                                       dscene->native_strand_uv.alloc(native_uv_count) :
+                                       nullptr;
   if (curve_segment_size != 0) {
     progress.set_status("Updating Mesh", "Copying Curves to device");
 
@@ -100,19 +107,30 @@ void GeometryManager::device_update_mesh(Device * /*unused*/,
     const bool copy_all_data = dscene->curves.need_realloc() ||
                                dscene->curve_segments.need_realloc();
 
+    int native_uv_offset = 0;
     for (Geometry *geom : scene->geometry) {
       if (geom->is_hair()) {
         Hair *hair = static_cast<Hair *>(geom);
+        int curve_uv = hair->native_strand_bound_scale > 0.0f ? NATIVE_STRAND_NO_UV :
+                                                                   NATIVE_STRAND_ORDINARY_CURVE;
+        if (!hair->native_strand_uv.empty()) {
+          curve_uv = native_uv_offset;
+          std::copy(hair->native_strand_uv.begin(),
+                    hair->native_strand_uv.end(),
+                    native_uv + native_uv_offset);
+          native_uv_offset += int(hair->native_strand_uv.size());
+        }
 
         const bool curve_data_modified = hair->curve_shader_is_modified() ||
                                          hair->curve_first_key_is_modified();
 
-        if (!curve_data_modified && !copy_all_data) {
+        if (!curve_data_modified && !copy_all_data && native_uv_count == 0) {
           continue;
         }
 
         hair->pack_curves(
-            scene, &curves[hair->prim_offset], &curve_segments[hair->curve_segment_offset]);
+            scene, &curves[hair->prim_offset], &curve_segments[hair->curve_segment_offset],
+            curve_uv);
         if (progress.get_cancel()) {
           return;
         }
@@ -121,6 +139,12 @@ void GeometryManager::device_update_mesh(Device * /*unused*/,
 
     dscene->curves.copy_to_device_if_modified();
     dscene->curve_segments.copy_to_device_if_modified();
+  }
+  if (native_uv_count != 0) {
+    dscene->native_strand_uv.copy_to_device();
+  }
+  else if (dscene->native_strand_uv.size() != 0) {
+    dscene->native_strand_uv.free();
   }
 
   if (point_size != 0) {

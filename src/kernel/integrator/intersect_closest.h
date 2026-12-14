@@ -401,7 +401,22 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
   ray.self.prim = last_isect_prim;
   ray.self.light_object = OBJECT_NONE;
   ray.self.light_prim = PRIM_NONE;
-  bool hit = scene_intersect(kg, &ray, visibility, &isect);
+  float2 cap_near = zero_float2();
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_MINIMUM) &&
+      INTEGRATOR_STATE(state, path, native_cap_secondary))
+  {
+    const float half_minimum = 0.5f * kernel_data.integrator.native_texture_cone_min_distance;
+    cap_near = make_float2(half_minimum, half_minimum);
+    INTEGRATOR_STATE_WRITE(state, path, native_cap_secondary) = 0;
+  }
+  bool hit = scene_intersect_with_cap_minimum(kg, &ray, visibility, &isect, cap_near);
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_OWNERS) {
+    const int owner = INTEGRATOR_STATE(state, path, native_cap_owner);
+    INTEGRATOR_STATE_WRITE(state, path, native_cap_owner) = -1;
+    if (owner >= 0 && hit && (visibility & PATH_RAY_VISIBILITY_CAMERA)) {
+      scene_resolve_native_primary_cap_owner(kg, &ray, visibility, &isect, owner);
+    }
+  }
 
   /* TODO: remove this and do it in the various intersection functions instead. */
   if (!hit) {

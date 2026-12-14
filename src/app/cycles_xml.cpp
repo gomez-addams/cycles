@@ -3,10 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 
 #include "device/device.h"
@@ -15,11 +19,13 @@
 #include "scene/background.h"
 #include "scene/camera.h"
 #include "scene/film.h"
+#include "scene/hair.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
 #include "scene/mesh.h"
 #include "scene/object.h"
 #include "scene/osl.h"
+#include "scene/pointcloud.h"
 #include "scene/scene.h"
 #include "scene/shader.h"
 #include "scene/shader_graph.h"
@@ -48,9 +54,21 @@ struct XMLReadState : public XMLReader {
   Object *object = nullptr; /* Current object. */
   int native_plane_visibility = -1;
   bool &native_fog_transparent_film;
+  std::map<const Object *, int> &native_cap_planes;
+  struct NativeCapOwner {
+    const Object *winner;
+    int x;
+    int y;
+    string loser;
+  };
+  vector<NativeCapOwner> &native_cap_owners;
 
-  explicit XMLReadState(bool &native_fog_transparent_film)
-      : native_fog_transparent_film(native_fog_transparent_film)
+  XMLReadState(bool &native_fog_transparent_film,
+               std::map<const Object *, int> &native_cap_planes,
+               vector<NativeCapOwner> &native_cap_owners)
+      : native_fog_transparent_film(native_fog_transparent_film),
+        native_cap_planes(native_cap_planes),
+        native_cap_owners(native_cap_owners)
   {
     tfm = transform_identity();
   }
@@ -214,9 +232,51 @@ static void xml_read_camera(XMLReadState &state, const xml_node node)
 
 /* Shader */
 
+static float xml_native_dielectric_float(const char *start, const bool positive)
+{
+  char *end = nullptr;
+  const float value = std::strtof(start, &end);
+  if (end == start || *end != '\0' || !std::isfinite(value) || value < 0.0f ||
+      (positive && value == 0.0f))
+  {
+    throw std::invalid_argument("Invalid native dielectric numeric parameter.");
+  }
+  return value;
+}
+
+static long xml_native_dielectric_int(const xml_attribute attr, const int minimum, const int maximum)
+{
+  const char *start = attr.value();
+  char *end = nullptr;
+  const long value = std::strtol(start, &end, 10);
+  if (!attr || end == start || *end != '\0' || value < minimum || value > maximum) {
+    throw std::invalid_argument("Invalid native dielectric integer parameter.");
+  }
+  return value;
+}
+
 static void xml_read_shader_graph(XMLReadState &state, Shader *shader, const xml_node graph_node)
 {
   xml_read_node(state, shader, graph_node);
+  if (const auto attribute = graph_node.attribute("native_specular_anisotropy")) {
+    vector<string> parts;
+    string_split(parts, attribute.value());
+    if (parts.size() != 3) {
+      throw std::invalid_argument("Native specular anisotropy requires a three-component axis.");
+    }
+    float length_squared = 0.0f;
+    for (const auto &part : parts) {
+      char *end = nullptr;
+      const float component = std::strtof(part.c_str(), &end);
+      if (end == part.c_str() || *end != '\0' || !std::isfinite(component)) {
+        throw std::invalid_argument("Invalid native specular anisotropy component.");
+      }
+      length_squared += component * component;
+    }
+    if (!(length_squared > 0.0f && length_squared <= 1.000002f)) {
+      throw std::invalid_argument("Native specular anisotropy requires amplitude in (0, 1].");
+    }
+  }
 
   unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
 
@@ -285,9 +345,15 @@ static void xml_read_shader_graph(XMLReadState &state, Shader *shader, const xml
         if (output && input) {
           if (state.scene->params.shadingsystem != SHADINGSYSTEM_SVM &&
               (input == graph->output()->input("Native Specular Strength") ||
-               input == graph->output()->input("Native Specular Normal")))
+               input == graph->output()->input("Native Specular Normal") ||
+               input == graph->output()->input("Native Specular Tint")))
           {
             throw std::invalid_argument("Mapped direct specular requires the SVM shading system.");
+          }
+          if (state.scene->params.shadingsystem != SHADINGSYSTEM_SVM &&
+              input == graph->output()->input("Native Gather Selector"))
+          {
+            throw std::invalid_argument("Native gather selector requires the SVM shading system.");
           }
           graph->connect(output, input);
         }
@@ -358,6 +424,28 @@ static void xml_read_shader_graph(XMLReadState &state, Shader *shader, const xml
     }
 
     xml_read_node(graph_reader, snode, node);
+
+    if (node_name == "refraction_bsdf" &&
+        (node.attribute("native_dielectric_medium") ||
+         node.attribute("native_dielectric_transparency") ||
+         node.attribute("native_dielectric_threshold")))
+    {
+      const auto medium = xml_native_dielectric_int(node.attribute("native_dielectric_medium"), 1, 3);
+      const float transparency = xml_native_dielectric_float(
+          node.attribute("native_dielectric_transparency").value(), false);
+      const float threshold = xml_native_dielectric_float(
+          node.attribute("native_dielectric_threshold").value(), false);
+      auto *refraction = static_cast<RefractionBsdfNode *>(snode);
+      if (transparency > 1.0f || threshold > 1.0f || refraction->get_roughness() != 0.0f ||
+          refraction->get_distribution() != CLOSURE_BSDF_MICROFACET_GGX_REFRACTION_ID ||
+          state.scene->params.shadingsystem != SHADINGSYSTEM_SVM)
+      {
+        throw std::invalid_argument("Native dielectric requires a sharp SVM GGX refraction node.");
+      }
+      refraction->set_native_dielectric_medium(int(medium));
+      refraction->set_native_dielectric_transparency(transparency);
+      refraction->set_native_dielectric_threshold(threshold);
+    }
 
     if (node_name == "image_texture") {
       ImageTextureNode *img = (ImageTextureNode *)snode;
@@ -527,14 +615,63 @@ static void xml_validate_native_fog_mesh(const vector<packed_float3> &positions,
   }
 }
 
+static void xml_read_disc_proxy(const xml_node node,
+                                vector<packed_float3> &positions,
+                                vector<int> &indices,
+                                vector<int> &sizes)
+{
+  std::istringstream points(node.attribute("P").value());
+  for (int i = 0; i < 4; ++i) {
+    float x, y, z;
+    if (!(points >> x >> y >> z) || !std::isfinite(x) || !std::isfinite(y) ||
+        !std::isfinite(z))
+    {
+      throw std::invalid_argument("Native disc rim proxy requires four finite vertices.");
+    }
+    positions.push_back(make_float3(x, y, z));
+  }
+  string extra;
+  if (points >> extra) {
+    throw std::invalid_argument("Native disc rim proxy requires four finite vertices.");
+  }
+
+  std::istringstream corners(node.attribute("verts").value());
+  std::istringstream faces(node.attribute("nverts").value());
+  for (const int expected : {0, 1, 2, 0, 2, 3}) {
+    int index;
+    if (!(corners >> index) || index != expected) {
+      throw std::invalid_argument("Invalid native disc rim proxy triangles.");
+    }
+    indices.push_back(index);
+  }
+  int first, second;
+  if ((corners >> extra) || !(faces >> first >> second) || first != 3 || second != 3 ||
+      (faces >> extra))
+  {
+    throw std::invalid_argument("Invalid native disc rim proxy triangles.");
+  }
+  sizes = {first, second};
+}
+
 static void xml_read_mesh(const XMLReadState &state, const xml_node node)
 {
   if (state.object && state.object->is_native_plane) {
     throw std::invalid_argument("An analytic plane object cannot also contain a mesh.");
   }
+  if (state.object && state.object->get_geometry()->is_pointcloud()) {
+    throw std::invalid_argument("A sphere object cannot also contain a mesh.");
+  }
+  if (state.object && state.object->get_geometry()->is_hair()) {
+    throw std::invalid_argument("A strand object cannot also contain a mesh.");
+  }
   /* add mesh */
   Mesh *mesh = xml_add_mesh(state.scene, state.tfm, state.object);
   array<Node *> used_shaders = mesh->get_used_shaders();
+  const bool disc_rim = state.object && state.object->native_disc &&
+                        state.object->native_disc->inner_radius_squared >= 0.0f;
+  if (disc_rim && (!(state.tfm == transform_identity()) || !used_shaders.empty())) {
+    throw std::invalid_argument("Native disc rim requires one untransformed proxy mesh.");
+  }
   const bool native_fog = state.object && state.object->get_native_fog_density() >= 0.0f;
   if (native_fog && (state.shader != state.scene->default_surface || !used_shaders.empty())) {
     throw std::invalid_argument("Native Fog takes one boundary mesh with no assigned shader.");
@@ -556,15 +693,23 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
   vector<int> verts;
   vector<int> nverts;
 
-  xml_read_float3_array(P, node, "P");
-  xml_read_int_array(verts, node, "verts");
-  xml_read_int_array(nverts, node, "nverts");
+  if (disc_rim) {
+    xml_read_disc_proxy(node, P, verts, nverts);
+  }
+  else {
+    xml_read_float3_array(P, node, "P");
+    xml_read_int_array(verts, node, "verts");
+    xml_read_int_array(nverts, node, "nverts");
+  }
 
   if (xml_equal_string(node, "subdivision", "catmull-clark")) {
     mesh->set_subdivision_type(Mesh::SUBDIVISION_CATMULL_CLARK);
   }
   else if (xml_equal_string(node, "subdivision", "linear")) {
     mesh->set_subdivision_type(Mesh::SUBDIVISION_LINEAR);
+  }
+  if (disc_rim && mesh->get_subdivision_type() != Mesh::SUBDIVISION_NONE) {
+    throw std::invalid_argument("Native disc rim proxy cannot use subdivision.");
   }
 
   if (native_fog) {
@@ -849,6 +994,231 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
   }
 }
 
+static void xml_read_sphere(const XMLReadState &state, const xml_node node)
+{
+  if (!(state.tfm == transform_identity())) {
+    throw std::invalid_argument("Specify sphere position and radius in world space.");
+  }
+  if (!state.shader || state.shader->graph->output()->input("Volume")->link ||
+      node.first_child())
+  {
+    throw std::invalid_argument("A sphere requires a surface shader and no child nodes.");
+  }
+  const auto finite = [](const string &text) {
+    const char *start = text.c_str();
+    char *end = nullptr;
+    const float value = std::strtof(start, &end);
+    if (end == start || *end != '\0' || !std::isfinite(value)) {
+      throw std::invalid_argument("Sphere parameters must be finite numbers.");
+    }
+    return value;
+  };
+  vector<string> position;
+  string_split(position, node.attribute("P").value());
+  if (position.size() != 3) {
+    throw std::invalid_argument("A sphere requires three position coordinates.");
+  }
+  const float3 center = make_float3(finite(position[0]), finite(position[1]), finite(position[2]));
+  const float radius = finite(node.attribute("radius").value());
+  if (radius < 0x1p-63f || radius > 0x1.fffffep63f) {
+    throw std::invalid_argument("A sphere requires a positive radius with a representable square.");
+  }
+
+  Scene *scene = state.scene;
+  Object *object = state.object;
+  Geometry *placeholder = object ? object->get_geometry() : nullptr;
+  if (object && (!placeholder || !placeholder->is_mesh() || object->is_native_plane ||
+                 object->get_native_fog_density() >= 0.0f ||
+                 !placeholder->get_used_shaders().empty()))
+  {
+    throw std::invalid_argument("A sphere requires its own surface object.");
+  }
+
+  PointCloud *points = scene->create_node<PointCloud>();
+  points->resize(1);
+  points->get_position_for_write()[0] = center;
+  points->get_radius_for_write()[0] = radius;
+  array<int> shader_indices;
+  shader_indices.push_back_slow(0);
+  points->set_shader(shader_indices);
+  array<Node *> shaders;
+  shaders.push_back_slow(state.shader);
+  points->set_used_shaders(shaders);
+
+  if (!object) {
+    object = scene->create_node<Object>();
+  }
+  object->set_geometry(points);
+  object->is_closed_sphere = true;
+  object->set_tfm(state.tfm);
+  if (placeholder) {
+    scene->delete_node(placeholder);
+  }
+}
+
+static void xml_read_native_strands(const XMLReadState &state, const xml_node node)
+{
+  if (!state.shader || node.first_child() || !(state.tfm == transform_identity())) {
+    throw std::invalid_argument(
+        "Native strands require a surface shader, world coordinates, and no child nodes.");
+  }
+
+  const auto read_floats = [&](const char *name) {
+    vector<float> values;
+    std::istringstream input(node.attribute(name).value());
+    string token;
+    while (input >> token) {
+      const char *start = token.c_str();
+      char *end = nullptr;
+      const float value = std::strtof(start, &end);
+      if (start == end || *end != '\0' || !std::isfinite(value)) {
+        throw std::invalid_argument(string("Invalid native strand field ") + name + ".");
+      }
+      values.push_back(value);
+    }
+    return values;
+  };
+
+  const vector<float> xyz = read_floats("P");
+  const vector<float> radii = read_floats("radius");
+  if (radii.empty() || xyz.size() % 3 != 0 || xyz.size() / 3 != radii.size() ||
+      radii.size() > std::numeric_limits<int>::max())
+  {
+    throw std::invalid_argument("Native strands require one radius per position.");
+  }
+  const int vertex_count = int(radii.size());
+  vector<packed_float3> positions;
+  positions.reserve(vertex_count);
+  for (int i = 0; i < vertex_count; ++i) {
+    const size_t j = 3 * size_t(i);
+    const float3 p = make_float3(xyz[j], xyz[j + 1], xyz[j + 2]);
+    if (radii[i] < 0.0f || !isfinite_safe(len_squared(p)) ||
+        !isfinite_safe(sqr(radii[i])))
+    {
+      throw std::invalid_argument("Unrepresentable native strand position or radius.");
+    }
+    positions.push_back(p);
+  }
+
+  array<int> first_keys;
+  std::istringstream input(node.attribute("nverts").value());
+  string token;
+  int first = 0;
+  while (input >> token) {
+    const char *start = token.c_str();
+    char *end = nullptr;
+    const long count = std::strtol(start, &end, 10);
+    if (start == end || *end != '\0' || count < 2 || count > 2000 ||
+        count > vertex_count - first)
+    {
+      throw std::invalid_argument("Invalid native strand vertex count.");
+    }
+    first_keys.push_back_slow(first);
+    first += int(count);
+  }
+  if (first != vertex_count) {
+    throw std::invalid_argument("Native strand counts must cover every position.");
+  }
+
+  /* The bisector can move the end of a tapered cone beyond its control point.
+   * For each joint bound both axial and radial overhang using the taper and the
+   * half angle. If this bound is singular the two faces cannot be split safely. */
+  float bound_scale = 1.0f;
+  for (size_t curve = 0; curve < first_keys.size(); ++curve) {
+    const int start = first_keys[curve];
+    const int end = curve + 1 == first_keys.size() ? vertex_count : first_keys[curve + 1];
+    float3 previous = zero_float3();
+    float previous_slope = 0.0f;
+    for (int key = start; key + 1 < end; ++key) {
+      const float3 edge = float3(positions[key + 1]) - float3(positions[key]);
+      const float length = len(edge);
+      if (!(length > 0.0f) || !isfinite_safe(length)) {
+        throw std::invalid_argument("Native strands require nonzero finite segments.");
+      }
+      const float3 direction = edge / length;
+      const float slope = fabsf(radii[key + 1] - radii[key]) / length;
+      if (!isfinite_safe(slope) || !isfinite_safe(sqr(slope))) {
+        throw std::invalid_argument("Unrepresentable native strand taper.");
+      }
+      if (key != start) {
+        const float cosine = clamp(dot(previous, direction), -1.0f, 1.0f);
+        const float tangent = len(cross(previous, direction)) / (1.0f + cosine);
+        const float max_slope = max(previous_slope, slope);
+        const float remaining = 1.0f - tangent * max_slope;
+        if (!(remaining > 0.0f)) {
+          throw std::invalid_argument("Native strand joint has unbounded taper.");
+        }
+        const float axial = (1.0f + tangent) / remaining;
+        bound_scale = max(bound_scale, 1.0f + axial * (1.0f + max_slope));
+      }
+      previous = direction;
+      previous_slope = slope;
+    }
+  }
+  if (!isfinite_safe(bound_scale * *std::max_element(radii.begin(), radii.end()))) {
+    throw std::invalid_argument("Unrepresentable native strand bounds.");
+  }
+
+  const bool has_uv = node.attribute("uv") || node.attribute("uv_radius") ||
+                      node.attribute("uv_orientation");
+  array<KernelNativeStrandUV> uv_data;
+  if (has_uv) {
+    const vector<float> uv = read_floats("uv");
+    const vector<float> footprint = read_floats("uv_radius");
+    const vector<float> orientation = read_floats("uv_orientation");
+    if (uv.size() != first_keys.size() * 2 || footprint.size() != uv.size() ||
+        orientation.size() != first_keys.size() * 3)
+    {
+      throw std::invalid_argument("Native strands require one complete UV placement per strand.");
+    }
+    uv_data.resize(first_keys.size());
+    for (size_t i = 0; i < first_keys.size(); ++i) {
+      const float3 orient = make_float3(
+          orientation[3 * i], orientation[3 * i + 1], orientation[3 * i + 2]);
+      if (!isfinite_safe(len_squared(orient)) || len_squared(orient) == 0.0f ||
+          footprint[2 * i] < 0.0f || footprint[2 * i + 1] < 0.0f)
+      {
+        throw std::invalid_argument("Invalid native strand UV placement.");
+      }
+      uv_data[i] = {make_float4(uv[2 * i], uv[2 * i + 1], footprint[2 * i],
+                                footprint[2 * i + 1]),
+                    packed_float3(orient)};
+    }
+  }
+
+  Scene *scene = state.scene;
+  Object *object = state.object;
+  Geometry *placeholder = object ? object->get_geometry() : nullptr;
+  if (object && (!placeholder || !placeholder->is_mesh() || object->is_native_plane ||
+                 object->native_disc || object->get_native_fog_density() >= 0.0f ||
+                 !placeholder->get_used_shaders().empty()))
+  {
+    throw std::invalid_argument("Native strands require their own surface object.");
+  }
+  Hair *hair = scene->create_node<Hair>();
+  hair->curve_shape = CURVE_THICK_LINEAR;
+  hair->resize_curves(int(first_keys.size()), vertex_count);
+  std::copy(positions.begin(), positions.end(), hair->get_position_for_write());
+  std::copy(radii.begin(), radii.end(), hair->get_radius_for_write());
+  array<int> shader_indices;
+  shader_indices.resize(first_keys.size(), 0);
+  hair->set_curve_shader(shader_indices);
+  hair->set_curve_first_key(first_keys);
+  hair->native_strand_bound_scale = bound_scale;
+  hair->native_strand_uv = std::move(uv_data);
+  array<Node *> shaders;
+  shaders.push_back_slow(state.shader);
+  hair->set_used_shaders(shaders);
+  if (!object) {
+    object = scene->create_node<Object>();
+  }
+  object->set_geometry(hair);
+  object->set_tfm(state.tfm);
+  if (placeholder) {
+    scene->delete_node(placeholder);
+  }
+}
+
 static void xml_read_native_plane(const XMLReadState &state, const xml_node node)
 {
   if (state.scene->device->info.type != DEVICE_CPU && state.scene->device->info.type != DEVICE_METAL) {
@@ -927,6 +1297,48 @@ static void xml_read_light(XMLReadState &state, const xml_node node)
   const auto shadow_origin = node.attribute("native_shadow_origin");
   const auto shadow_through_color = node.attribute("native_shadow_through_color");
   const auto shadow_through_threshold = node.attribute("native_shadow_through_threshold");
+  const auto miss_samples = node.attribute("native_shadow_miss_samples");
+  const auto radius = node.attribute("native_shadow_radius");
+  const auto soft_sun_radius = node.attribute("native_soft_sun_radius");
+  const auto soft_sun_samples = node.attribute("native_soft_sun_samples");
+  int sample_count = 1;
+  float shadow_radius = 0.0f;
+  if (miss_samples || radius) {
+    const char *value = radius.value();
+    char *radius_end = nullptr;
+    shadow_radius = std::strtof(value, &radius_end);
+    if (!miss_samples || radius_end == value || *radius_end != '\0' ||
+        !(shadow_radius > 0.0f && std::isfinite(shadow_radius)))
+    {
+      throw std::invalid_argument("Native shadow miss samples require a positive finite radius.");
+    }
+    const char *start = miss_samples.value();
+    char *end = nullptr;
+    const long count = std::strtol(start, &end, 10);
+    if (!shadow_through_threshold || end == start || *end != '\0' || count < 2 || count > 32767) {
+      throw std::invalid_argument("Native shadow miss samples require a cutoff and 2 to 32767 rays.");
+    }
+    sample_count = int(count);
+  }
+  if (soft_sun_radius || soft_sun_samples) {
+    const char *start = soft_sun_radius.value();
+    char *end = nullptr;
+    shadow_radius = std::strtof(start, &end);
+    if (light_type != "sun" || !shadow_origin || !shadow_through_color || !shadow_through_threshold ||
+        !soft_sun_samples || miss_samples || radius || end == start || *end != '\0' ||
+        !(shadow_radius > 0.0f && std::isfinite(shadow_radius)))
+    {
+      throw std::invalid_argument(
+          "Native soft sun radius requires a positive finite radius and its own sun shadow cutoff.");
+    }
+    start = soft_sun_samples.value();
+    const long count = std::strtol(start, &end, 10);
+    if (end == start || *end != '\0' || count < 2 || count > 32767) {
+      throw std::invalid_argument("Native soft sun samples require 2 to 32767 rays.");
+    }
+    /* Negative counts identify surface soft sun samples without using the Mist miss filter. */
+    sample_count = -int(count);
+  }
   float3 through_color = zero_float3();
   float through_threshold = -1.0f;
   if (shadow_through_color || shadow_through_threshold) {
@@ -1004,7 +1416,16 @@ static void xml_read_light(XMLReadState &state, const xml_node node)
     /* The native origin is already in world space. Its presence implies validity. */
     sun->set_has_native_shadow_origin(bool(shadow_origin));
     sun->set_native_shadow_origin(world_shadow_origin);
-    if (shadow_through_threshold && sun->get_angle() != 0.0f) {
+    const bool soft_sun = sun->get_angle() > 0.0f && std::isfinite(sun->get_angle());
+    if (miss_samples && !soft_sun) {
+      throw std::invalid_argument("Native shadow miss samples require a soft directional light.");
+    }
+    if (soft_sun_radius && !soft_sun) {
+      throw std::invalid_argument("Native soft sun radius requires a positive finite angle.");
+    }
+    sun->set_native_shadow_miss_samples(sample_count);
+    sun->set_native_shadow_radius(shadow_radius);
+    if (!miss_samples && !soft_sun_radius && shadow_through_threshold && sun->get_angle() != 0.0f) {
       throw std::invalid_argument("Native shadow-through cutoff requires a hard directional light.");
     }
     sun->set_native_shadow_through_color(through_color);
@@ -1449,6 +1870,8 @@ static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node, cons
     if (name != "density" && name != "color" && name != "size" && name != "detail" &&
         name != "speed" && name != "seed" && name != "evolving" && name != "time" &&
         name != "min_depth" && name != "max_depth" && name != "cast_shadows" && name != "tables" &&
+        !((name == "ambient" || name == "direct" || name == "positional_tint") &&
+          string_iequals(node.name(), "native_global_mist")) &&
         !(clouds && (name == "intensity" || name == "coverage" || name == "hard_edge" ||
                      name == "transmission" || name == "resolution" || name == "center" ||
                      name == "radii" || name == "distance" || name == "origin" ||
@@ -1578,7 +2001,131 @@ static void xml_read_native_global_mist(XMLReadState &state, const xml_node node
   if (!string_iequals(node.parent().name(), "cycles")) {
     throw std::invalid_argument("Native global Mist requires a top-level descriptor.");
   }
-  state.scene->native_global_volumes.push_back(xml_parse_native_mist(node));
+  auto entry = xml_parse_native_mist(node);
+  entry.fog_ambient = xml_read_native_fog_reflection(node.attribute("ambient"), false);
+  entry.fog_direct = xml_read_native_fog_reflection(node.attribute("direct"), true);
+  entry.fog_positional_tint = xml_read_native_fog_reflection(node.attribute("positional_tint"), true);
+  state.scene->native_global_volumes.push_back(std::move(entry));
+}
+
+static unique_ptr<KernelNativeDisc> xml_read_native_disc(const xml_node node)
+{
+  const auto distance = node.attribute("native_disc_ray_min");
+  const auto inverse = node.attribute("native_disc_inverse");
+  const auto center = node.attribute("native_disc_center");
+  const auto inner_radius = node.attribute("native_disc_inner_radius");
+  if (!distance && !inverse && !center && !inner_radius) {
+    return nullptr;
+  }
+  if (bool(center) != bool(inner_radius)) {
+    throw std::invalid_argument("Native disc rim requires both a center and an inner radius.");
+  }
+
+  const char *start = distance.value();
+  char *end = nullptr;
+  const float ray_min = std::strtof(start, &end);
+  std::istringstream input(inverse.value());
+  float m[9];
+  if (end == start || *end != '\0' || !std::isfinite(ray_min) || ray_min <= 0.0f || !inverse) {
+    throw std::invalid_argument("Native disc requires a positive ray minimum and inverse matrix.");
+  }
+  for (float &value : m) {
+    if (!(input >> value) || !std::isfinite(value)) {
+      throw std::invalid_argument("Native disc requires nine finite inverse matrix entries.");
+    }
+  }
+  string extra;
+  const double determinant = double(m[0]) * (double(m[4]) * m[8] - double(m[5]) * m[7]) -
+                             double(m[1]) * (double(m[3]) * m[8] - double(m[5]) * m[6]) +
+                             double(m[2]) * (double(m[3]) * m[7] - double(m[4]) * m[6]);
+  if (input >> extra || determinant == 0.0) {
+    throw std::invalid_argument("Native disc requires an invertible 3 by 3 inverse matrix.");
+  }
+
+  auto disc = make_unique<KernelNativeDisc>();
+  disc->inverse_x = make_float3(m[0], m[1], m[2]);
+  disc->inverse_y = make_float3(m[3], m[4], m[5]);
+  disc->inverse_z = make_float3(m[6], m[7], m[8]);
+  disc->ray_min = ray_min;
+  disc->inner_radius_squared = -1.0f;
+  disc->center = zero_float3();
+  if (center) {
+    disc->center = xml_read_native_fog_vector(
+        center, true, "Native disc center requires three finite coordinates.");
+    const char *radius_start = inner_radius.value();
+    const float radius = std::strtof(radius_start, &end);
+    if (end == radius_start || *end != '\0' || !std::isfinite(radius) || radius < 0.0f ||
+        radius >= 1.0f)
+    {
+      throw std::invalid_argument("Native disc inner radius must be finite and in [0, 1).");
+    }
+    disc->inner_radius_squared = radius * radius;
+  }
+  return disc;
+}
+
+static unique_ptr<KernelNativeCap> xml_read_native_cap(const xml_node node)
+{
+  const auto inverse = node.attribute("native_cap_inverse");
+  if (!inverse) {
+    return nullptr;
+  }
+  std::istringstream input(inverse.value());
+  float m[9];
+  for (float &value : m) {
+    if (!(input >> value) || !std::isfinite(value)) {
+      throw std::invalid_argument("Native cap requires nine finite inverse matrix entries.");
+    }
+  }
+  string extra;
+  const double determinant = double(m[0]) * (double(m[4]) * m[8] - double(m[5]) * m[7]) -
+                             double(m[1]) * (double(m[3]) * m[8] - double(m[5]) * m[6]) +
+                             double(m[2]) * (double(m[3]) * m[7] - double(m[4]) * m[6]);
+  if (input >> extra || determinant == 0.0) {
+    throw std::invalid_argument("Native cap requires an invertible 3 by 3 inverse matrix.");
+  }
+  auto cap = make_unique<KernelNativeCap>();
+  cap->inverse_x = make_float3(m[0], m[1], m[2]);
+  cap->inverse_y = make_float3(m[3], m[4], m[5]);
+  cap->inverse_z = make_float3(m[6], m[7], m[8]);
+  return cap;
+}
+
+static int xml_native_cap_owner_coordinate(const string &token)
+{
+  const char *start = token.c_str();
+  char *end = nullptr;
+  const long value = std::strtol(start, &end, 10);
+  if (end == start || *end != '\0' || value < 0 || value >= std::numeric_limits<int>::max()) {
+    throw std::invalid_argument("Native cap owner coordinates must be nonnegative integers.");
+  }
+  return int(value);
+}
+
+static void xml_read_native_cap_owners(XMLReadState &state,
+                                       const xml_attribute attr,
+                                       const Object *winner)
+{
+  if (!winner->native_cap || state.native_cap_planes.contains(winner)) {
+    throw std::invalid_argument("Native cap owners require both native cap planes.");
+  }
+  std::istringstream input(attr.value());
+  string x, y, loser;
+  bool any = false;
+  while (input >> x) {
+    if (!(input >> y >> loser)) {
+      throw std::invalid_argument("Native cap owners require pixel x, pixel y and a loser name.");
+    }
+    if (state.native_cap_owners.size() >= 262144) {
+      throw std::invalid_argument("Too many native cap owners.");
+    }
+    state.native_cap_owners.push_back(
+        {winner, xml_native_cap_owner_coordinate(x), xml_native_cap_owner_coordinate(y), loser});
+    any = true;
+  }
+  if (!any) {
+    throw std::invalid_argument("Native cap owners require at least one pixel.");
+  }
 }
 
 static void xml_read_object(XMLReadState &state, const xml_node node)
@@ -1592,6 +2139,33 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
   Object *object = scene->create_node<Object>();
   object->set_geometry(mesh);
   object->set_tfm(state.tfm);
+  object->native_disc = xml_read_native_disc(node);
+  object->native_cap = xml_read_native_cap(node);
+  if (const auto attr = node.attribute("native_cap_plane")) {
+    if (!object->native_cap) {
+      throw std::invalid_argument("Native cap plane requires native_cap_inverse.");
+    }
+    std::istringstream input(attr.value());
+    int plane;
+    string extra;
+    if (!(input >> plane) || (plane != -1 && plane != 1) || input >> extra) {
+      throw std::invalid_argument("Native cap plane must be -1 (low) or 1 (high).");
+    }
+    state.native_cap_planes.emplace(object, plane);
+  }
+  if (const auto attr = node.attribute("native_cap_owners")) {
+    for (xml_attribute next = attr.next_attribute(); next; next = next.next_attribute()) {
+      if (std::strcmp(next.name(), attr.name()) == 0) {
+        throw std::invalid_argument("Native cap owners require one descriptor per object.");
+      }
+    }
+    xml_read_native_cap_owners(state, attr, object);
+  }
+  if (object->native_disc && object->native_disc->inner_radius_squared >= 0.0f &&
+      !(state.tfm == transform_identity()))
+  {
+    throw std::invalid_argument("Native disc rim requires an untransformed object.");
+  }
 
   xml_node mist;
   for (const xml_node child : node.children()) {
@@ -1628,6 +2202,13 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
       throw std::invalid_argument("Native shadow sidedness must be true or false.");
     }
     object->set_native_shadow_two_sided(value == "true" ? 1 : 0);
+  }
+  if (const auto receive_shadows = node.attribute("native_receive_shadows")) {
+    const string value = receive_shadows.value();
+    if (value != "true" && value != "false") {
+      throw std::invalid_argument("Native receive shadows must be true or false.");
+    }
+    object->set_native_receive_shadows(value == "true");
   }
   if (const auto transmission = node.attribute("native_surface_transmission")) {
     const char *start = transmission.value();
@@ -1729,6 +2310,82 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
           }
         }
       }
+      if (const auto tangent = node.attribute("native_receiver_diffuse_tangent")) {
+        const char *start = tangent.value();
+        char *end = nullptr;
+        const float value = std::strtof(start, &end);
+        if (!texture_cone || !state.scene->integrator->get_use_native_light_receiver() ||
+            end == start || *end != '\0' || !std::isfinite(value) || value <= 0.0f || value > 1.01f)
+        {
+          throw std::invalid_argument("Secondary light receivers require a texture cone and "
+                                      "a diffuse tangent in (0, 1.01].");
+        }
+      }
+      if (state.scene->integrator->get_use_native_projected_mirrors() && !texture_cone) {
+        throw std::invalid_argument("Native projected mirrors require a texture cone.");
+      }
+      const bool paired = state.scene->integrator->get_use_native_mapped_mirror();
+      const auto mapped_threshold = node.attribute("native_mapped_dielectric_opacity_threshold");
+      if (const auto lighting = node.attribute("native_mapped_dielectric_lighting_threshold")) {
+        if (!mapped_threshold) {
+          throw std::invalid_argument("Native lighting threshold requires a mapped receiver.");
+        }
+        state.scene->integrator->set_native_mapped_dielectric_lighting_threshold(
+            xml_native_dielectric_float(lighting.value(), false));
+      }
+      if (mapped_threshold) {
+        const float value = xml_native_dielectric_float(mapped_threshold.value(), false);
+        if (!state.scene->integrator->get_use_native_projected_dielectrics() ||
+            state.scene->integrator->get_use_native_projected_mirrors() != paired || value > 1.0f)
+        {
+          throw std::invalid_argument("Invalid native mapped dielectric receiver settings.");
+        }
+        state.scene->integrator->set_native_mapped_dielectric_opacity_threshold(value);
+      }
+      if (state.scene->integrator->get_use_native_caustics_shadows()) {
+        const auto *integrator = state.scene->integrator;
+        if (!texture_cone || integrator->get_max_diffuse_bounce() != 0 ||
+            (integrator->get_use_native_projected_mirrors() && !paired &&
+             (integrator->get_use_native_projected_dielectrics() ||
+              integrator->get_max_transmission_bounce() != 0 ||
+              integrator->get_max_glossy_bounce() != 1 || integrator->get_min_bounce() != 1)) ||
+            (integrator->get_use_native_projected_dielectrics() && !mapped_threshold) ||
+            state.scene->params.shadingsystem != SHADINGSYSTEM_SVM)
+        {
+          throw std::invalid_argument("Native caustics shadows require a texture cone, direct SVM lighting "
+                                      "and compatible sharp surface transport.");
+        }
+      }
+      if (state.scene->integrator->get_use_native_projected_dielectrics()) {
+        auto *integrator = state.scene->integrator;
+        if (!texture_cone || integrator->get_max_diffuse_bounce() != 0 ||
+            state.scene->params.shadingsystem != SHADINGSYSTEM_SVM)
+        {
+          throw std::invalid_argument("Native projected dielectrics require a texture cone, "
+                                      "SVM and disabled indirect diffuse.");
+        }
+        const auto read_rgb = [&](const xml_attribute attr, const bool positive) {
+          vector<string> parts;
+          string_split(parts, attr.value());
+          if (parts.size() != 3) {
+            throw std::invalid_argument("Native dielectric requires exactly three palette entries.");
+          }
+          return make_float3(xml_native_dielectric_float(parts[0].c_str(), positive),
+                             xml_native_dielectric_float(parts[1].c_str(), positive),
+                             xml_native_dielectric_float(parts[2].c_str(), positive));
+        };
+        integrator->set_native_dielectric_ior(read_rgb(node.attribute("native_dielectric_ior"), true));
+        if (const auto world = node.attribute("native_dielectric_world_ior")) {
+          integrator->set_native_dielectric_world_ior(xml_native_dielectric_float(world.value(), true));
+        }
+        if (const auto cutoff = node.attribute("native_dielectric_rgb_cutoff")) {
+          integrator->set_native_dielectric_rgb_cutoff(read_rgb(cutoff, false));
+        }
+        integrator->set_native_dielectric_transmission_limit(int(xml_native_dielectric_int(
+            node.attribute("native_dielectric_transmission_limit"), 0, 16)));
+        integrator->set_native_dielectric_reflection_limit(int(xml_native_dielectric_int(
+            node.attribute("native_dielectric_reflection_limit"), 0, 16)));
+      }
       if (const auto limit = node.attribute("native_surface_recursion_limit")) {
         const char *start = limit.value();
         char *end = nullptr;
@@ -1769,6 +2426,12 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
     }
     else if (string_iequals(node.name(), "mesh")) {
       xml_read_mesh(state, node);
+    }
+    else if (string_iequals(node.name(), "sphere")) {
+      xml_read_sphere(state, node);
+    }
+    else if (string_iequals(node.name(), "native_strands")) {
+      xml_read_native_strands(state, node);
     }
     else if (string_iequals(node.name(), "native_plane")) {
       xml_read_native_plane(state, node);
@@ -2069,10 +2732,232 @@ static void xml_validate_native_fog_scene(const Scene *scene,
   }
 }
 
+static void xml_validate_native_disc_rim(Object &object)
+{
+  Geometry *geometry = object.get_geometry();
+  if (!geometry || !geometry->is_mesh() || object.is_native_plane ||
+      !(object.get_tfm() == transform_identity()) || !object.get_motion().empty() ||
+      geometry->has_motion_blur())
+  {
+    throw std::invalid_argument("Native disc rim requires one static untransformed proxy mesh.");
+  }
+  auto &mesh = static_cast<Mesh &>(*geometry);
+  if (mesh.num_verts() != 4 || mesh.num_triangles() != 2) {
+    throw std::invalid_argument("Native disc rim requires one mesh with two proxy triangles.");
+  }
+
+  const auto &disc = *object.native_disc;
+  const auto magnitude = [](const packed_float3 v) {
+    return std::hypot(double(v.x), double(v.y), double(v.z));
+  };
+  const auto maximum_component = [](const packed_float3 v) {
+    return std::max({std::abs(double(v.x)), std::abs(double(v.y)), std::abs(double(v.z))});
+  };
+  const double tolerance = 0.002;
+  const double plane_tolerance = tolerance /
+                                 std::max(magnitude(disc.inverse_x), magnitude(disc.inverse_y));
+  const double normal_scale = magnitude(disc.inverse_z);
+  const double center_scale = maximum_component(disc.center);
+  unsigned signs[4];
+  unsigned visited = 0;
+  for (int i = 0; i < 4; ++i) {
+    const packed_float3 point = mesh.get_position()[i];
+    const double dx = double(point.x) - disc.center.x;
+    const double dy = double(point.y) - disc.center.y;
+    const double dz = double(point.z) - disc.center.z;
+    const auto project = [&](const packed_float3 row) {
+      return row.x * dx + row.y * dy + row.z * dz;
+    };
+    const double x = project(disc.inverse_x);
+    const double y = project(disc.inverse_y);
+    const double z = project(disc.inverse_z) / normal_scale;
+    const double rounding_tolerance = 8.0 * std::numeric_limits<float>::epsilon() *
+                                      std::max(center_scale, maximum_component(point));
+    if (!(std::abs(std::abs(x) - 1.01) <= tolerance &&
+          std::abs(std::abs(y) - 1.01) <= tolerance &&
+          std::abs(z) <= std::min(plane_tolerance, rounding_tolerance)))
+    {
+      throw std::invalid_argument("Native disc rim proxy must enclose the rim in its plane.");
+    }
+    signs[i] = unsigned(x > 0.0) | (unsigned(y > 0.0) << 1);
+    visited |= 1u << signs[i];
+  }
+  for (int i = 0; i < 4; ++i) {
+    const unsigned changed_axis = signs[i] ^ signs[(i + 1) % 4];
+    if (visited != 0b1111 || (changed_axis != 1 && changed_axis != 2)) {
+      throw std::invalid_argument("Invalid native disc rim proxy perimeter.");
+    }
+  }
+
+  /* Invert the world-to-disc basis for the two directions in the disc plane.
+   * The axis extent of a transformed unit circle is the length of the two
+   * corresponding components. It can extend outside the float proxy plane. */
+  const auto cross_rows = [](const packed_float3 a, const packed_float3 b) {
+    return std::array<double, 3>{double(a.y) * b.z - double(a.z) * b.y,
+                                 double(a.z) * b.x - double(a.x) * b.z,
+                                 double(a.x) * b.y - double(a.y) * b.x};
+  };
+  const auto axis_u = cross_rows(disc.inverse_y, disc.inverse_z);
+  const auto axis_v = cross_rows(disc.inverse_z, disc.inverse_x);
+  const double determinant = disc.inverse_x.x * axis_u[0] + disc.inverse_x.y * axis_u[1] +
+                             disc.inverse_x.z * axis_u[2];
+  const double limit = std::numeric_limits<float>::max();
+  const auto outward_float = [limit](const double x, const double direction) {
+    return std::nextafter(float(std::clamp(x, -limit, limit)), float(direction));
+  };
+  const double center[3] = {disc.center.x, disc.center.y, disc.center.z};
+  for (int axis = 0; axis < 3; ++axis) {
+    const double radius = std::hypot(axis_u[axis], axis_v[axis]) / std::abs(determinant);
+    const double extent = radius + 8.0 * std::numeric_limits<float>::epsilon() *
+                                       (std::abs(center[axis]) + radius);
+    mesh.native_disc_rim_bounds.min[axis] = outward_float(center[axis] - extent, -limit);
+    mesh.native_disc_rim_bounds.max[axis] = outward_float(center[axis] + extent, limit);
+  }
+}
+
+static void xml_validate_native_cap(const Scene &scene, Object &object, const int plane)
+{
+  const Geometry *geometry = object.get_geometry();
+  const auto *integrator = scene.integrator;
+  if (!geometry || !geometry->is_mesh() || object.is_native_plane || object.native_disc ||
+      object.is_closed_sphere || object.get_native_fog_density() >= 0.0f ||
+      object.native_bounded_mist || !(object.get_tfm() == transform_identity()) ||
+      !object.get_motion().empty() || geometry->has_motion_blur() ||
+      !integrator->get_use_native_projected_dielectrics() ||
+      !(integrator->get_native_texture_cone_base() >= 0.0f) ||
+      !std::isfinite(integrator->get_native_texture_cone_min_distance()) ||
+      !(integrator->get_native_texture_cone_min_distance() > 0.0f))
+  {
+    throw std::invalid_argument(
+        "Native cap requires a static world-space mesh and a projected dielectric ray minimum.");
+  }
+  const auto &mesh = static_cast<const Mesh &>(*geometry);
+  if (mesh.get_subdivision_type() != Mesh::SUBDIVISION_NONE) {
+    throw std::invalid_argument("Native cap requires a triangle mesh without subdivision.");
+  }
+  for (const Node *node : mesh.get_used_shaders()) {
+    const auto *shader = static_cast<const Shader *>(node);
+    if (shader->graph && shader->get_displacement_method() != DISPLACE_BUMP &&
+        shader->graph->output()->input("Displacement")->link)
+    {
+      throw std::invalid_argument("Native cap requires a mesh without true displacement.");
+    }
+  }
+  const packed_float3 *positions = mesh.get_position();
+  const size_t vertices = mesh.num_verts();
+  float low = std::numeric_limits<float>::infinity();
+  float high = -low;
+  for (size_t i = 0; i < vertices; ++i) {
+    const packed_float3 point = positions[i];
+    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) {
+      throw std::invalid_argument("Native cap requires finite vertex coordinates.");
+    }
+    low = std::min(low, point.z);
+    high = std::max(high, point.z);
+  }
+  bool has_low_cap = false;
+  bool has_high_cap = false;
+  if (low < high) {
+    for (size_t i = 0; i < mesh.num_triangles(); ++i) {
+      const auto triangle = mesh.get_triangle(i);
+      for (const int vertex : triangle.v) {
+        if (vertex < 0 || size_t(vertex) >= vertices) {
+          throw std::invalid_argument("Native cap requires valid triangle indices.");
+        }
+      }
+      const auto a = positions[triangle.v[0]];
+      const auto b = positions[triangle.v[1]];
+      const auto c = positions[triangle.v[2]];
+      if (a.z == b.z && a.z == c.z &&
+          (double(b.x) - a.x) * (double(c.y) - a.y) !=
+              (double(b.y) - a.y) * (double(c.x) - a.x))
+      {
+        has_low_cap |= a.z == low;
+        has_high_cap |= a.z == high;
+      }
+    }
+  }
+  if (!has_low_cap || !has_high_cap) {
+    throw std::invalid_argument("Native cap requires nonempty triangular caps at both Z bounds.");
+  }
+  /* The kernel accepts either depth. Repeat the selected depth for a one-cap object. */
+  object.native_cap->low_z = plane == 1 ? high : low;
+  object.native_cap->high_z = plane == -1 ? low : high;
+}
+
+static void xml_validate_native_cap_owners(Scene &scene,
+                                           const vector<XMLReadState::NativeCapOwner> &owners)
+{
+  if (owners.empty()) {
+    return;
+  }
+  const Camera &camera = *scene.camera;
+  const int width = camera.get_full_width();
+  const int height = camera.get_full_height();
+  const float2 raster = camera.get_native_pinhole_raster_size();
+  const float2 center = camera.get_native_pinhole_center();
+  const float3 forward = camera.get_native_pinhole_forward();
+  const Integrator &integrator = *scene.integrator;
+  const array<float> &offset = integrator.get_custom_pixel_jitter_sample();
+  if (width <= 0 || height <= 0 || width > std::numeric_limits<int>::max() / height ||
+      raster.x != float(width) || raster.y != float(height) ||
+      !(camera.get_native_pinhole_step() > 0.0f) ||
+      !std::isfinite(camera.get_native_pinhole_step()) ||
+      fabsf(center.x) >= FLT_MAX || fabsf(center.y) >= FLT_MAX || !std::isfinite(center.x) ||
+      !std::isfinite(center.y) || !isfinite_safe(forward) || is_zero(forward) ||
+      camera.get_camera_type() != CAMERA_PERSPECTIVE || camera.get_aperturesize() != 0.0f ||
+      camera.get_stereo_eye() != Camera::STEREO_NONE || camera.get_use_spherical_stereo() ||
+      camera.get_use_perspective_motion() || !camera.get_motion().empty() ||
+      !(camera.border == BoundBox2D::full) || !(camera.viewport_camera_border == BoundBox2D::full) ||
+      scene.need_motion() != Scene::MOTION_NONE || !scene.procedurals.empty() ||
+      !integrator.get_use_pixel_jitter() || !integrator.get_use_custom_pixel_jitter_sample() ||
+      offset.size() != 2 || offset[0] != 0.0f || offset[1] != -1.0f)
+  {
+    throw std::invalid_argument("Native cap owners require a fixed native raster-corner camera.");
+  }
+  std::map<string, const Object *> objects;
+  for (const Object *object : scene.objects) {
+    const string name = object->name.string();
+    if (!objects.emplace(name, object).second) {
+      objects[name] = nullptr;
+    }
+  }
+  for (const auto &owner : owners) {
+    const Object *winner = owner.winner;
+    const auto loser_entry = objects.find(owner.loser);
+    const Object *loser = loser_entry != objects.end() ? loser_entry->second : nullptr;
+    const string winner_name = winner->name.string();
+    if (winner_name.empty() || objects.at(winner_name) != winner || !loser || winner == loser ||
+        !loser->native_cap || winner->native_cap->low_z >= winner->native_cap->high_z ||
+        loser->native_cap->low_z != winner->native_cap->low_z ||
+        loser->native_cap->high_z != winner->native_cap->high_z)
+    {
+      throw std::invalid_argument("Native cap owners require unique named objects with matching caps.");
+    }
+    if (owner.x >= width || owner.y >= height) {
+      throw std::invalid_argument("Native cap owner pixel is outside the native raster.");
+    }
+    const int pixel = owner.x + (height - 1 - owner.y) * width;
+    scene.native_cap_owners.push_back({pixel, winner, loser});
+  }
+  auto &resolved = scene.native_cap_owners;
+  std::sort(resolved.begin(), resolved.end(), [](const auto &a, const auto &b) {
+    return a.pixel < b.pixel;
+  });
+  if (std::adjacent_find(resolved.begin(), resolved.end(), [](const auto &a, const auto &b) {
+        return a.pixel == b.pixel;
+      }) != resolved.end())
+  {
+    throw std::invalid_argument("Native cap owner pixels must be unique.");
+  }
+}
+
 bool xml_read_file(Scene *scene, const char *filepath, const bool has_field_input)
 {
   bool native_fog_transparent_film = false;
-  XMLReadState state(native_fog_transparent_film);
+  std::map<const Object *, int> native_cap_planes;
+  vector<XMLReadState::NativeCapOwner> native_cap_owners;
+  XMLReadState state(native_fog_transparent_film, native_cap_planes, native_cap_owners);
 
   state.scene = scene;
   state.tfm = transform_identity();
@@ -2082,10 +2967,102 @@ bool xml_read_file(Scene *scene, const char *filepath, const bool has_field_inpu
   state.base = path_dirname(filepath);
 
   xml_read_include(state, path_filename(filepath));
+  for (Object *object : scene->objects) {
+    if (object->native_disc && object->native_disc->inner_radius_squared >= 0.0f) {
+      xml_validate_native_disc_rim(*object);
+    }
+    if (object->native_cap) {
+      const auto plane = native_cap_planes.find(object);
+      xml_validate_native_cap(*scene, *object, plane == native_cap_planes.end() ? 0 : plane->second);
+    }
+  }
+  xml_validate_native_cap_owners(*scene, native_cap_owners);
   if (scene->integrator->get_native_surface_recursion_limit() >= 0 &&
       scene->params.shadingsystem != SHADINGSYSTEM_SVM)
   {
     throw std::invalid_argument("Native surface recursion limits require the SVM shading system.");
+  }
+  const auto *integrator = scene->integrator;
+  const bool opaque_mirror = integrator->get_use_native_caustics_shadows() &&
+                             integrator->get_use_native_projected_mirrors() &&
+                             !integrator->get_use_native_mapped_mirror();
+  int opaque_lobes = 0;
+  for (Shader *shader : scene->shaders) {
+    if (!shader->graph) {
+      continue;
+    }
+    int mirrors = 0;
+    int transmissions = 0;
+    for (ShaderNode *node : shader->graph->nodes) {
+      if (opaque_mirror && node->type == RefractionBsdfNode::get_node_type()) {
+        throw std::invalid_argument("Native opaque mirror caustics do not support refraction.");
+      }
+      if (opaque_mirror && node->type == GlossyBsdfNode::get_node_type()) {
+        const auto *glossy = static_cast<GlossyBsdfNode *>(node);
+        const float threshold = glossy->get_native_importance_threshold();
+        const float strength = glossy->get_native_reflectivity();
+        if (++opaque_lobes > 1 || glossy->get_native_reflection_limit() != 1 ||
+            glossy->get_distribution() != CLOSURE_BSDF_MICROFACET_GGX_ID ||
+            glossy->get_native_reflection_cone() != 0.0f ||
+            !std::isfinite(threshold) || threshold < 0.0f ||
+            node->input("Native Importance Threshold")->link ||
+            (!node->input("Native Reflectivity")->link &&
+             (!std::isfinite(strength) || strength < 0.0f)) ||
+            glossy->get_roughness() != 0.0f || node->input("Roughness")->link)
+        {
+          throw std::invalid_argument("Native opaque mirror caustics require one sharp reflection.");
+        }
+      }
+      /* Each deterministic slot can select at most one closure of each kind. */
+      if (scene->integrator->get_use_native_mapped_mirror() &&
+          ((node->type == GlossyBsdfNode::get_node_type() && ++mirrors > 1) ||
+           (node->type == RefractionBsdfNode::get_node_type() && ++transmissions > 1)))
+      {
+        throw std::invalid_argument("Native mapped mirror requires unique optical lobes.");
+      }
+      if (node->type == RefractionBsdfNode::get_node_type() &&
+          node->input("Native Dielectric Transparency")->link &&
+          (scene->integrator->get_native_mapped_dielectric_opacity_threshold() < 0.0f ||
+           static_cast<RefractionBsdfNode *>(node)->get_native_dielectric_medium() == 0))
+      {
+        throw std::invalid_argument("Linked native dielectric transparency requires a mapped medium.");
+      }
+    }
+  }
+  if (opaque_mirror && !opaque_lobes) {
+    throw std::invalid_argument("Native opaque mirror caustics require a mirror.");
+  }
+  if (integrator->get_use_native_mapped_mirror()) {
+    const auto &jitter = integrator->get_custom_pixel_jitter_sample();
+    const int t = integrator->get_native_dielectric_transmission_limit();
+    const int r = integrator->get_native_dielectric_reflection_limit();
+    if (!integrator->get_use_native_projected_mirrors() ||
+        !integrator->get_use_native_projected_dielectrics() ||
+        integrator->get_native_mapped_dielectric_opacity_threshold() < 0.0f || r > 1 ||
+        integrator->get_max_glossy_bounce() != r || integrator->get_max_transmission_bounce() != t ||
+        integrator->get_min_bounce() != t + r || integrator->get_max_bounce() != t + r ||
+        integrator->get_use_adaptive_sampling() || integrator->get_sample_clamp_indirect() != 0.0f ||
+        integrator->get_sample_clamp_direct() != 0.0f || integrator->get_light_sampling_threshold() != 0.0f ||
+        !integrator->get_use_pixel_jitter() || !integrator->get_use_custom_pixel_jitter_sample() ||
+        jitter.size() != 2 || !std::isfinite(jitter[0]) || !std::isfinite(jitter[1]) ||
+        jitter[0] == FLT_MAX ||
+        scene->camera->get_aperturesize() != 0.0f || scene->camera->get_camera_type() != CAMERA_PERSPECTIVE)
+    {
+      throw std::invalid_argument("Native mapped mirror requires a fixed deterministic dielectric path.");
+    }
+    int suns = 0;
+    for (const Object *object : scene->objects) {
+      const auto *geometry = object->get_geometry();
+      if (geometry->is_light()) {
+        const auto *light = static_cast<const Light *>(geometry);
+        if (light->get_is_enabled() &&
+            (light->get_light_type() != LIGHT_SUN ||
+             static_cast<const SunLight *>(light)->get_angle() != 0.0f || ++suns > 1))
+        {
+          throw std::invalid_argument("Native mapped mirror supports at most one hard sun.");
+        }
+      }
+    }
   }
   xml_validate_native_fog_scene(scene, native_fog_transparent_film, has_field_input);
 

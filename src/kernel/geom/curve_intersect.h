@@ -795,6 +795,135 @@ ccl_device bool linear_curve_intersect(const float3 ray_P,
   return true;
 }
 
+/* Solve a*t*t + 2*b*t + c = 0 in increasing order. The stable form avoids
+ * cancellation when the ray begins close to the strand surface. */
+ccl_device_inline bool native_strand_roots(const float a,
+                                            const float b,
+                                            const float c,
+                                            const bool allow_tangent,
+                                            ccl_private float2 *roots)
+{
+  if (a == 0.0f) {
+    if (b == 0.0f) {
+      return false;
+    }
+    const float t = -c / (2.0f * b);
+    *roots = make_float2(t, t);
+    return true;
+  }
+  const float determinant = b * b - a * c;
+  if (determinant > 0.0f) {
+    const float q = -b - copysignf(sqrtf(determinant), b);
+    const float t0 = q / a;
+    const float t1 = c / q;
+    *roots = make_float2(min(t0, t1), max(t0, t1));
+    return true;
+  }
+  if (allow_tangent && determinant == 0.0f) {
+    const float t = -b / a;
+    *roots = make_float2(t, t);
+    return true;
+  }
+  return false;
+}
+
+ccl_device_inline void native_strand_cap_intersect(const float3 ray_D,
+                                                    const float ray_D2,
+                                                    const float shift,
+                                                    const float ray_tmin,
+                                                    const float3 origin,
+                                                    const float radius,
+                                                    const float3 inward,
+                                                    const float end,
+                                                    ccl_private Intersection *isect)
+{
+  if (radius <= 1.0e-4f) {
+    return;
+  }
+  float2 roots;
+  if (!native_strand_roots(ray_D2, dot(origin, ray_D), dot(origin, origin) - radius * radius,
+                           true, &roots))
+  {
+    return;
+  }
+  for (int i = 0; i < 2; ++i) {
+    const float t = roots[i] + shift;
+    /* Caps use the direction from the original ray origin to the hit. */
+    if (t > ray_tmin && t < isect->t && dot(t * ray_D, inward) >= -1.0e-5f) {
+      isect->t = t;
+      isect->u = end;
+      isect->v = (end == 0.0f ? -1.0f : 1.0f);
+    }
+  }
+}
+
+/* Linear-radius cones, clipped at each joint by the bisector of the adjacent
+ * directions. The two ends have spherical caps, with no spheres at joints. */
+ccl_device bool native_strand_intersect(const float3 ray_P,
+                                        const float3 ray_D,
+                                        const float ray_tmin,
+                                        const float ray_tmax,
+                                        const float4 curve[4],
+                                        const bool first,
+                                        const bool last,
+                                        ccl_private Intersection *isect)
+{
+  const float3 p0 = make_float3(curve[1]);
+  const float3 edge = make_float3(curve[2]) - p0;
+  const float length = len(edge);
+  const float3 axis = edge / length;
+  const float3 before = first ? axis : normalize(p0 - make_float3(curve[0]));
+  const float3 after = last ? axis : normalize(make_float3(curve[3]) - make_float3(curve[2]));
+  const float ray_D2 = len_squared(ray_D);
+  const float3 origin = ray_P - p0;
+  const float shift = dot(0.5f * edge - origin, ray_D) / ray_D2;
+  const float3 near_origin = origin + shift * ray_D;
+  const float z = dot(near_origin, axis);
+  const float dz = dot(ray_D, axis);
+  const float slope = (curve[2].w - curve[1].w) / length;
+  const float r = curve[1].w + slope * z;
+  const float dr = slope * dz;
+  const float3 radial_origin = near_origin - z * axis;
+  const float3 radial_dir = ray_D - dz * axis;
+
+  Intersection nearest;
+  nearest.t = ray_tmax;
+  float2 roots;
+  if (native_strand_roots(dot(radial_dir, radial_dir) - dr * dr,
+                          dot(radial_origin, radial_dir) - r * dr,
+                          dot(radial_origin, radial_origin) - r * r,
+                          false, &roots))
+  {
+    for (int i = 0; i < 2; ++i) {
+      const float t = roots[i] + shift;
+      const float3 hit = near_origin + roots[i] * ray_D;
+      if (t > ray_tmin + 1.0e-4f && t < nearest.t - 1.0e-4f &&
+          dot(hit, axis + before) >= -1.0e-5f &&
+          dot(hit - edge, axis + after) <= 1.0e-5f)
+      {
+        nearest.t = t;
+        nearest.u = dot(hit, axis) / length;
+        nearest.v = 0.0f;
+      }
+    }
+  }
+  if (first) {
+    native_strand_cap_intersect(ray_D, ray_D2, shift, ray_tmin, near_origin, curve[1].w,
+                                axis, 0.0f, &nearest);
+  }
+  if (last) {
+    native_strand_cap_intersect(ray_D, ray_D2, shift, ray_tmin, near_origin - edge, curve[2].w,
+                                -axis, 1.0f, &nearest);
+  }
+  if (nearest.t < ray_tmax) {
+    isect->t = nearest.t;
+    isect->u = nearest.u;
+    isect->v = nearest.v;
+    return true;
+  }
+  return false;
+}
+
 ccl_device_forceinline bool curve_intersect(KernelGlobals kg,
                                             ccl_private Intersection *isect,
                                             const float3 ray_P,
@@ -849,7 +978,12 @@ ccl_device_forceinline bool curve_intersect(KernelGlobals kg,
       break;
     }
     case PRIMITIVE_CURVE_THICK_LINEAR: {
-      if (linear_curve_intersect(ray_P, ray_D, tmin, tmax, curve, isect)) {
+      const bool hit = kcurve.native_strand_uv != NATIVE_STRAND_ORDINARY_CURVE ?
+                           native_strand_intersect(
+                               ray_P, ray_D, tmin, tmax, curve,
+                               ka == k0, kb == k1, isect) :
+                           linear_curve_intersect(ray_P, ray_D, tmin, tmax, curve, isect);
+      if (hit) {
         isect->prim = prim;
         isect->object = object;
         isect->type = type;
@@ -897,6 +1031,7 @@ ccl_device_inline void curve_shader_setup(KernelGlobals kg,
     motion_curve_keys(kg, sd->object, sd->time, ka, k0, k1, kb, P_curve);
   }
 
+  const float3 ray_origin = P;
   P = P + D * t;
 
   const float4 dPdu4 = (sd->type & PRIMITIVE_CURVE) == PRIMITIVE_CURVE_THICK_LINEAR ?
@@ -929,10 +1064,34 @@ ccl_device_inline void curve_shader_setup(KernelGlobals kg,
     const float3 P_inside = (sd->type & PRIMITIVE_CURVE) == PRIMITIVE_CURVE_THICK_LINEAR ?
                                 make_float3(linear_basis_eval(P_curve, sd->u)) :
                                 make_float3(catmull_rom_basis_eval(P_curve, sd->u));
-    const float3 N = (!isequal(P, P_inside)) ? normalize(P - P_inside) : -sd->wi;
-
-    sd->N = N;
-    sd->v = 0.0f;
+    if (kcurve.native_strand_uv != NATIVE_STRAND_ORDINARY_CURVE) {
+      const bool cap = sd->v != 0.0f;
+      const float3 radial = safe_normalize((ray_origin - P_inside) + D * t);
+      const float3 axis = normalize(dPdu);
+      sd->N = is_zero(radial) ? -D : radial;
+      sd->v = 0.0f;
+      if (kcurve.native_strand_uv >= 0) {
+        const float3 orientation = kernel_data_fetch(
+            native_strand_uv, kcurve.native_strand_uv).orientation;
+        const float3 projected = orientation - dot(orientation, axis) * axis;
+        /* Retain the authored projection's linear Y term. */
+        const float normalizer = sqr(projected.x) + 2.0f * projected.y + sqr(projected.z);
+        if (normalizer > 0.0f) {
+          sd->v = min(1.0f, dot(sd->N, projected) * inversesqrtf(normalizer));
+        }
+      }
+      if (!cap) {
+        const float part = clamp(sd->u, 0.0f, 1.0f) - 0.5f;
+        const float3 neighbor = part > 0.0f ?
+                                    (kb == k1 ? axis : normalize(make_float3(P_curve[3] - P_curve[2]))) :
+                                    (ka == k0 ? axis : normalize(make_float3(P_curve[1] - P_curve[0])));
+        sd->N = normalize(sd->N - fabsf(part) * dot(sd->N, neighbor) * neighbor);
+      }
+    }
+    else {
+      sd->N = (!isequal(P, P_inside)) ? normalize(P - P_inside) : -sd->wi;
+      sd->v = 0.0f;
+    }
   }
 
 #  ifdef __DPDU__

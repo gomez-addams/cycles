@@ -262,6 +262,14 @@ ccl_device_inline float3 shadow_ray_offset(KernelGlobals kg,
   return P;
 }
 
+ccl_device_inline float native_sun_shadow_distance(const ccl_global KernelLight &light,
+                                                   const float3 hit)
+{
+  const float3 displacement = float3(light.sun.native_shadow_origin) - hit;
+  const float scale = reduce_max(fabs(displacement));
+  return scale > 0.0f ? scale * len(displacement / scale) : 0.0f;
+}
+
 ccl_device_inline void shadow_ray_setup(KernelGlobals kg,
                                         const ccl_private ShaderData *ccl_restrict sd,
                                         const ccl_private LightSample *ccl_restrict ls,
@@ -282,9 +290,7 @@ ccl_device_inline void shadow_ray_setup(KernelGlobals kg,
     {
       const ccl_global KernelLight &light = kernel_data_fetch(lights, ls->prim);
       if (light.sun.has_native_shadow_origin) {
-        const float3 displacement = float3(light.sun.native_shadow_origin) - sd->P;
-        const float scale = reduce_max(fabs(displacement));
-        ray->tmax = scale > 0.0f ? scale * len(displacement / scale) : 0.0f;
+        ray->tmax = native_sun_shadow_distance(light, sd->P);
       }
     }
   }
@@ -309,6 +315,61 @@ ccl_device_inline void shadow_ray_setup(KernelGlobals kg,
   ray->self.prim = (skip_self) ? sd->prim : PRIM_NONE;
   ray->self.light_object = ls->object;
   ray->self.light_prim = ls->prim;
+}
+
+/* Native directional shadows cap their ray at the distance
+ * from the unoffset receiver to the authored light origin. */
+ccl_device_inline bool light_sample_to_native_sun_shadow_ray(
+    KernelGlobals kg,
+    ConstIntegratorState state,
+    const ccl_private ShaderData *ccl_restrict sd,
+    const ccl_private LightSample *ccl_restrict ls,
+    const bool soft_sun,
+    float2 rand,
+    ccl_private Ray *ray)
+{
+  if (!native_projected_sun_shadows(kg) || ls->type != LIGHT_SUN || ls->t != FLT_MAX) {
+    return false;
+  }
+  const ccl_global KernelLight &light = kernel_data_fetch(lights, ls->prim);
+  if (!light.sun.has_native_shadow_origin || !(light.sun.native_shadow_through_threshold >= 0.0f) ||
+      (!soft_sun && (light.sun.angle != 0.0f || light.sun.native_shadow_miss_samples != 1)))
+  {
+    return false;
+  }
+
+  /* Split the scene minimum between the displaced origin and intersection minimum. */
+  const float offset = 0.5f * kernel_data.integrator.native_texture_cone_min_distance;
+  const float distance = native_sun_shadow_distance(light, sd->P);
+  shadow_ray_setup(kg, sd, ls, sd->P + offset * ls->D, ray, true);
+  ray->tmax = max(distance - offset, 0.0f);
+  if (ray->tmin < FLT_MAX) {
+    ray->tmin = offset < ray->tmax ? offset : FLT_MAX;
+  }
+  /* Native rounds the count scaled by path importance and uses the center ray
+   * when this leaves fewer than two samples or past the first reflection. */
+  if (soft_sun && ray->tmin < ray->tmax && INTEGRATOR_STATE(state, path, glossy_bounce) <= 1 &&
+      -light.sun.native_shadow_miss_samples * INTEGRATOR_STATE(state, path, native_ray_importance) >= 1.5f)
+  {
+    const float tangent = 2.0f * (light.sun.native_shadow_radius / distance);
+    /* Native shifts the origin along the center axis, then perturbs only the shadow
+     * direction. Illumination uses the center axis and stays constant over the cone. */
+    const float one_minus_cos = 2.0f * sqr(sinf(0.25f * atanf(tangent)));
+    uint rng = integrator_state_lcg_init(state, 0x9b1a5b47u);
+    for (int attempt = 0; attempt < 64; ++attempt) {
+      float cos_theta, pdf;
+      const float3 candidate = sample_uniform_cone(ls->D, one_minus_cos, rand, &cos_theta, &pdf);
+      if (dot(candidate, sd->Ng) > 0.0f) {
+        ray->D = candidate;
+        return true;
+      }
+      rand.x = lcg_step_float(&rng);
+      rand.y = lcg_step_float(&rng);
+    }
+    /* A cone with no valid directions leaves the light unshadowed. */
+    ray->tmin = FLT_MAX;
+  }
+  return true;
 }
 
 /* Create shadow ray towards light sample. */

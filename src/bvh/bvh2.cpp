@@ -424,7 +424,12 @@ void BVH2::refit_primitives(const int start, const int end, BoundBox &bbox, uint
         const Mesh::Triangle triangle = mesh->get_triangle(pidx - prim_offset);
         const packed_float3 *vpos = mesh->get_position();
 
-        triangle.bounds_grow(vpos, bbox);
+        if (mesh->has_native_disc_rim()) {
+          bbox.grow(mesh->bounds);
+        }
+        else {
+          triangle.bounds_grow(vpos, bbox);
+        }
 
         /* Motion triangles. */
         if (mesh->use_motion_blur) {

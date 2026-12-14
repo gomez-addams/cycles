@@ -10,6 +10,7 @@
 #include "kernel/integrator/volume_stack.h"
 
 #include "kernel/geom/shader_data.h"
+#include "kernel/light/sample.h"
 
 CCL_NAMESPACE_BEGIN
 
@@ -97,7 +98,7 @@ ccl_device_inline bool native_shadow_through_transmit(KernelGlobals kg,
 {
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) {
     const float threshold = INTEGRATOR_STATE(state, shadow_path, native_shadow_through_threshold);
-    if (threshold >= 0.0f) {
+    if (threshold >= 0.0f && INTEGRATOR_STATE(state, shadow_path, native_shadow_miss_samples) == 1) {
       const float3 color = float3(INTEGRATOR_STATE(state, shadow_path, native_shadow_through_color)) *
                            spectrum_to_rgb(transmission);
       INTEGRATOR_STATE_WRITE(state, shadow_path, native_shadow_through_color) = color;
@@ -227,7 +228,13 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
       !(shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME)) {
     float3 cone = INTEGRATOR_STATE(state, shadow_path, native_texture_cone);
     if (cone.y >= 0.0f) {
-      cone.z = isect.t + 2.0f * kernel_data.integrator.native_texture_cone_min_distance;
+      const bool native_sun_shadow = native_projected_sun_shadows(kg) &&
+          INTEGRATOR_STATE(state, shadow_path, native_shadow_through_threshold) >= 0.0f &&
+          INTEGRATOR_STATE(state, shadow_path, native_shadow_miss_samples) == 1;
+      /* SfRayTracer3 advances the origin by SrDouble(GetInitialRayMinValue()). */
+      const bool mapped = kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS;
+      const float offset_scale = native_sun_shadow && !mapped ? 1.0f : 2.0f;
+      cone.z = isect.t + offset_scale * kernel_data.integrator.native_texture_cone_min_distance;
       INTEGRATOR_STATE_WRITE(state, shadow_path, native_texture_cone) = cone;
     }
   }
@@ -325,9 +332,24 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_shadow(
         const float start = native_shadow_span_start(state, hit);
         if (start != FLT_MAX) {
           const float span = min(ray.tmax - start, 1.0e6f);
-          /* A native miss keeps its filtered light even below the hit cutoff. */
-          INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) *=
-              native_global_volume_transmission<true>(kg, &ray, start, span, 0.0f).color;
+          Spectrum filter = native_global_volume_transmission<true>(kg, &ray, start, span, 0.0f).color;
+          /* A passing miss clears the native shadow flag until a geometry hit restores it.
+           * Estimate the unobstructed primary run using the requested distributed count.
+           * Secondary and interrupted paths keep full transmission filtering. */
+          if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) &&
+              hit == 0 && start == 0.0f && INTEGRATOR_STATE(state, shadow_path, bounce) == 0 &&
+              INTEGRATOR_STATE(state, shadow_path, transparent_bounce) == 0)
+          {
+            const int count = INTEGRATOR_STATE(state, shadow_path, native_shadow_miss_samples);
+            if (count > 1) {
+              const float3 light = INTEGRATOR_STATE(state, shadow_path, native_shadow_through_color);
+              const float threshold = INTEGRATOR_STATE(state, shadow_path, native_shadow_through_threshold);
+              if (native_fog_shadow_above_threshold(light * spectrum_to_rgb(filter), threshold)) {
+                filter = mix(one_spectrum(), filter, 1.0f / count);
+              }
+            }
+          }
+          INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) *= filter;
         }
       }
       else if (!(kernel_data.kernel_features &
@@ -443,6 +465,30 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
   }
 
   kernel_assert(result == TRANSPARENT_SHADOW_EVAL_CONTINUE);
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS) &&
+      (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) &&
+      INTEGRATOR_STATE(state, shadow_path, native_shadow_through_threshold) >= 0.0f &&
+      shadow_num_hits_get(packed_num_hits) != 0)
+  {
+    /* SfRayTracer3 advances by SrDouble(M) and keeps .05 of the initial
+     * half-minimum as tnear. Only the origin advance affects the cone. */
+    const float last = INTEGRATOR_STATE_ARRAY(state, shadow_isect, 0, t);
+    const float next = max(intersection_t_offset(last),
+                           last + 2.025f * kernel_data.integrator.native_texture_cone_min_distance);
+    if (next < INTEGRATOR_STATE(state, shadow_ray, tmax)) {
+      INTEGRATOR_STATE_WRITE(state, shadow_ray, tmin) = next;
+      if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_MINIMUM) &&
+          INTEGRATOR_STATE(state, shadow_path, native_cap_near).y > 0.0f)
+      {
+        const float minimum = kernel_data.integrator.native_texture_cone_min_distance;
+        INTEGRATOR_STATE_WRITE(state, shadow_path, native_cap_near) =
+            make_float2(max(intersection_t_offset(last), last + 2.0f * minimum), 0.025f * minimum);
+      }
+      integrator_shadow_path_next(
+          state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW);
+      return;
+    }
+  }
 #endif
 
   if (shadow_intersections_has_remaining(packed_num_hits)) {

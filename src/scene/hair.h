@@ -18,6 +18,7 @@ class Hair : public Geometry {
   struct Curve {
     int first_key;
     int num_keys;
+    float native_bound_scale = 0.0f;
 
     int num_segments() const
     {
@@ -75,6 +76,9 @@ class Hair : public Geometry {
   /* BVH */
   size_t curve_segment_offset;
   CurveShapeType curve_shape;
+  /* A positive scale selects the tapered strand intersection. */
+  float native_strand_bound_scale = 0.0f;
+  array<KernelNativeStrandUV> native_strand_uv;
 
   /* Constructor/Destructor */
   Hair();
@@ -96,7 +100,7 @@ class Hair : public Geometry {
     const int first = curve_first_key[i];
     const int next_first = (i + 1 < curve_first_key.size()) ? curve_first_key[i + 1] : num_keys();
 
-    Curve curve = {first, next_first - first};
+    Curve curve = {first, next_first - first, native_strand_bound_scale};
     return curve;
   }
 
@@ -125,7 +129,10 @@ class Hair : public Geometry {
   void get_uv_tiles(ustring map, unordered_set<int> &tiles) override;
 
   /* BVH */
-  void pack_curves(Scene *scene, KernelCurve *curve, KernelCurveSegment *curve_segments);
+  void pack_curves(Scene *scene,
+                   KernelCurve *curve,
+                   KernelCurveSegment *curve_segments,
+                   int native_uv_offset);
 
   PrimitiveType primitive_type() const override;
 

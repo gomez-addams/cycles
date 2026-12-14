@@ -13,9 +13,19 @@
 
 CCL_NAMESPACE_BEGIN
 
+struct TransparentBsdf {
+  SHADER_CLOSURE_BASE;
+  float native_transparency;
+  float native_importance_threshold;
+};
+
+static_assert(sizeof(TransparentBsdf) <= sizeof(ShaderClosure));
+
 ccl_device void bsdf_transparent_setup(ccl_private ShaderData *sd,
                                        const Spectrum weight,
-                                       const uint32_t path_flag)
+                                       const uint32_t path_flag,
+                                       const float native_transparency = 1.0f,
+                                       const float native_importance_threshold = -1.0f)
 {
   /* Check cutoff weight. */
   const float sample_weight = fabsf(average(weight));
@@ -33,6 +43,13 @@ ccl_device void bsdf_transparent_setup(ccl_private ShaderData *sd,
       if (sc->type == CLOSURE_BSDF_TRANSPARENT_ID) {
         sc->weight += weight;
         sc->sample_weight += sample_weight;
+        ccl_private TransparentBsdf *bsdf = (ccl_private TransparentBsdf *)sc;
+        if (bsdf->native_transparency != native_transparency ||
+            bsdf->native_importance_threshold != native_importance_threshold)
+        {
+          /* A merged closure no longer identifies a single native continuation. */
+          bsdf->native_importance_threshold = -1.0f;
+        }
         break;
       }
     }
@@ -48,12 +65,14 @@ ccl_device void bsdf_transparent_setup(ccl_private ShaderData *sd,
     }
 
     /* Create new transparent BSDF. */
-    ccl_private ShaderClosure *bsdf = closure_alloc(
-        sd, sizeof(ShaderClosure), CLOSURE_BSDF_TRANSPARENT_ID, weight);
+    ccl_private TransparentBsdf *bsdf = (ccl_private TransparentBsdf *)closure_alloc(
+        sd, sizeof(TransparentBsdf), CLOSURE_BSDF_TRANSPARENT_ID, weight);
 
     if (bsdf) {
       bsdf->sample_weight = sample_weight;
       bsdf->N = sd->N;
+      bsdf->native_transparency = native_transparency;
+      bsdf->native_importance_threshold = native_importance_threshold;
     }
     else if (path_flag & PATH_RAY_TERMINATE) {
       sd->num_closure_left = 0;

@@ -117,7 +117,8 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
   PROFILING_INIT(kg, PROFILING_RAY_SETUP);
 
   const bool uses_full_raster_index = kernel_data.use_camera_raster_offsets ||
-                                       kernel_data.use_camera_native_fog_cones;
+                                       kernel_data.use_camera_native_fog_cones ||
+                                       (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_OWNERS);
   int x, y, sample;
 
   if (tile == nullptr) {
@@ -195,6 +196,27 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
   /* Write camera ray to state. */
   integrator_state_write_ray(state, &ray);
   path_state_init_integrator(kg, state, sample, rng_pixel, T);
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_OWNERS) &&
+      kernel_data.cam.native_pinhole.z > 0.0f)
+  {
+    const int pixel = x + y * int(kernel_data.cam.width);
+    int first = 0;
+    int last = kernel_data.bvh.num_native_cap_owners;
+    while (first < last) {
+      const int middle = first + (last - first) / 2;
+      const int owner_pixel = kernel_data_fetch(native_cap_owners, middle).x;
+      if (owner_pixel < pixel) {
+        first = middle + 1;
+      }
+      else if (owner_pixel > pixel) {
+        last = middle;
+      }
+      else {
+        INTEGRATOR_STATE_WRITE(state, path, native_cap_owner) = middle;
+        break;
+      }
+    }
+  }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
     /* Camera rays are moved to the near clip. Measure native distance from
      * the original camera plane, along this particular ray. */

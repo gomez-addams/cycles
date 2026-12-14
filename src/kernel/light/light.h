@@ -340,7 +340,8 @@ ccl_device_forceinline int lights_intersect_impl(KernelGlobals kg,
       }
     }
     else if (type == LIGHT_SUN) {
-      if (is_main_path || ray->tmax != FLT_MAX) {
+      /* The native soft sun's cone is used only to sample visibility. */
+      if (is_main_path || ray->tmax != FLT_MAX || native_projected_soft_sun(kg, *klight)) {
         continue;
       }
       if (!sun_light_intersect(klight, ray, &t)) {

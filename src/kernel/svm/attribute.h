@@ -114,6 +114,16 @@ svm_node_attr_surface_eval(KernelGlobals kg,
     return uv;
   }
 
+#if defined(__HAIR__)
+  if (node.attr == ATTR_STD_UV) {
+    const int strand = native_strand_uv_index(kg, sd);
+    if (strand >= 0) {
+      const float2 uv = curve_native_uv(kg, sd, strand);
+      return Float3Type(make_float3(uv.x, uv.y, 0.0f));
+    }
+  }
+#endif
+
   if (node.attr == ATTR_STD_GENERATED && !is_attribute_found(desc)) {
     Float3Type f = shading_position<Float3Type>(sd);
     object_inverse_position_transform_if_object(kg, sd, &f);

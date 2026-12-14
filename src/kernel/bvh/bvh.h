@@ -309,10 +309,25 @@ ccl_device_intersect void scene_intersect_shadow_all(KernelGlobals kg,
 #    include "kernel/bvh/traversal.h"
 #  endif
 
+/* Loss of an explicitly tied cap triggers a second primary BVH query.
+ * Keep the regular traversal free of the extra exclusion test. */
+#  if !defined(__KERNEL_GPU__) || defined(__NATIVE_METAL_ROBUST_BVH__)
+#    define BVH_EXCLUDE_OBJECT
+#    define BVH_FUNCTION_NAME bvh_intersect_native_cap_owner
+#    if defined(__HAIR__)
+#      define BVH_FUNCTION_FEATURES BVH_HAIR | BVH_POINTCLOUD
+#    else
+#      define BVH_FUNCTION_FEATURES BVH_POINTCLOUD
+#    endif
+#    include "kernel/bvh/traversal.h"
+#    undef BVH_EXCLUDE_OBJECT
+#  endif
+
 ccl_device_intersect bool scene_intersect_finite(KernelGlobals kg,
                                                  const ccl_private Ray *ray,
                                                  const uint visibility,
-                                                 ccl_private Intersection *isect)
+                                                 ccl_private Intersection *isect,
+                                                 const float2 cap_near = zero_float2())
 {
   if (!intersection_ray_valid(ray)) {
     return false;
@@ -333,21 +348,21 @@ ccl_device_intersect bool scene_intersect_finite(KernelGlobals kg,
     if (kernel_data.bvh.have_motion) {
 #    ifdef __HAIR__
       if (kernel_data.bvh.have_curves) {
-        return bvh_intersect_hair_motion(kg, ray, isect, visibility);
+        return bvh_intersect_hair_motion(kg, ray, isect, visibility, cap_near);
       }
 #    endif /* __HAIR__ */
 
-      return bvh_intersect_motion(kg, ray, isect, visibility);
+      return bvh_intersect_motion(kg, ray, isect, visibility, cap_near);
     }
 #  endif /* __OBJECT_MOTION__ */
 
 #  ifdef __HAIR__
     if (kernel_data.bvh.have_curves) {
-      return bvh_intersect_hair(kg, ray, isect, visibility);
+      return bvh_intersect_hair(kg, ray, isect, visibility, cap_near);
     }
 #  endif /* __HAIR__ */
 
-    return bvh_intersect(kg, ray, isect, visibility);
+    return bvh_intersect(kg, ray, isect, visibility, cap_near);
   }
 
   kernel_assert(false);
@@ -526,9 +541,14 @@ ccl_device_intersect uint scene_intersect_volume(KernelGlobals kg,
 ccl_device_intersect bool scene_intersect(KernelGlobals kg,
                                           const ccl_private Ray *ray,
                                           const uint visibility,
-                                          ccl_private Intersection *isect)
+                                          ccl_private Intersection *isect,
+                                          const float2 cap_near = zero_float2())
 {
+#  ifdef __BVH2__
+  const bool finite_hit = scene_intersect_finite(kg, ray, visibility, isect, cap_near);
+#  else
   const bool finite_hit = scene_intersect_finite(kg, ray, visibility, isect);
+#  endif
   if (kernel_data.bvh.num_native_planes && intersection_ray_valid(ray)) {
     const float limit = finite_hit ? isect->t : ray->tmax;
     return scene_intersect_native_planes(kg, ray, visibility, limit, isect) || finite_hit;
@@ -549,5 +569,53 @@ ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
   return scene_intersect_shadow_finite(kg, ray, visibility);
 }
 #endif
+
+ccl_device_forceinline bool scene_intersect_with_cap_minimum(
+    KernelGlobals kg,
+    const ccl_private Ray *ray,
+    const uint visibility,
+    ccl_private Intersection *isect,
+    const float2 cap_near)
+{
+#ifdef __BVH2__
+  return scene_intersect(kg, ray, visibility, isect, cap_near);
+#else
+  /* The standalone rejects native caps on other traversal backends. */
+  return scene_intersect(kg, ray, visibility, isect);
+#endif
+}
+
+ccl_device_inline void scene_resolve_native_primary_cap_owner(
+    KernelGlobals kg,
+    const ccl_private Ray *ray,
+    const uint visibility,
+    ccl_private Intersection *isect,
+    const int owner_index)
+{
+#if defined(__BVH2__) && (!defined(__KERNEL_GPU__) || defined(__NATIVE_METAL_ROBUST_BVH__))
+  const int4 owner = kernel_data_fetch(native_cap_owners, owner_index);
+  float plane;
+  if (isect->object != owner.z || !intersection_native_cap_plane(kg, isect, plane)) {
+    return;
+  }
+
+  Intersection candidate;
+  if (BVH_bvh_intersect_native_cap_owner(
+          kg, ray, &candidate, visibility, zero_float2(), owner.z))
+  {
+    /* Complete nearest-hit traversal sees competing surfaces and the original
+     * visibility and clip limits. Only replace a hit at the same depth plane. */
+    float candidate_plane;
+    if (candidate.object == owner.y &&
+        intersection_native_cap_plane(kg, &candidate, candidate_plane) &&
+        candidate_plane == plane &&
+        (!kernel_data.bvh.num_native_planes ||
+         !scene_intersect_native_planes(kg, ray, visibility, candidate.t, &candidate)))
+    {
+      *isect = candidate;
+    }
+  }
+#endif
+}
 
 CCL_NAMESPACE_END

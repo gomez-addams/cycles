@@ -189,7 +189,9 @@ ccl_device_inline ShaderEvalResult integrate_sun_lights(
   for (int lamp = lamp_offset; lamp < kernel_data.integrator.num_lights; lamp++) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, lamp);
 
-    if (klight->type != LIGHT_SUN || !(klight->shader_id & SHADER_USE_MIS)) {
+    if (klight->type != LIGHT_SUN || !(klight->shader_id & SHADER_USE_MIS) ||
+        native_projected_soft_sun(kg, *klight))
+    {
       continue;
     }
 

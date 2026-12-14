@@ -360,6 +360,13 @@ RenderWork Session::run_update_for_next_iteration()
   render_scheduler_.set_time_limit(params.time_limit);
 
   while (have_tiles) {
+    /* Keep competing samples from accumulating into one film pixel in arbitrary
+     * order. PathTrace clears the update limit after each work request. */
+    if (params.ordered_sample_updates && params.background && params.time_limit == 0.0 &&
+        params.device.native_metal_robust_bvh)
+    {
+      render_scheduler_.set_limit_samples_per_update(1);
+    }
     render_work = render_scheduler_.get_render_work();
     if (render_work) {
       break;

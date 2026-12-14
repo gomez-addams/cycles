@@ -33,6 +33,10 @@ ccl_device_forceinline void integrator_shadow_init_native_recursion(
   }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_shadow_through_threshold) = -1.0f;
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_shadow_miss_samples) = 1;
+  }
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_MINIMUM) {
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_cap_near) = zero_float2();
   }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SAMPLED) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_fog_sample_status) =

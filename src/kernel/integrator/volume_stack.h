@@ -281,7 +281,8 @@ ccl_device NativeFogTransmission native_mist_transmission(
     const ccl_private Ray *ray,
     const float start,
     const float previous_distance,
-    const float span)
+    const float span,
+    ccl_private float3 *reflection = nullptr)
 {
   NativeFogTransmission result = {one_spectrum(), 1.0f};
   /* The native shading and light-transmission entry points skip near-zero spans. */
@@ -295,6 +296,9 @@ ccl_device NativeFogTransmission native_mist_transmission(
   }
   const float3 color = native_fog_reflection_rgb(kg, volume.native_mist.offset);
   const float half_span = 0.5f * covered;
+  const uint offset = volume.native_fog_reflection_offset;
+  const bool lit = reflection && offset != NATIVE_FOG_NO_REFLECTION;
+  float power = 0.0f;
   for (int step = 1; step <= 2; step++) {
     /* Depth clipping shortens the sampled span without translating its near point. */
     const float3 point = ray->P + ray->D * (start + half_span * step);
@@ -304,7 +308,23 @@ ccl_device NativeFogTransmission native_mist_transmission(
       result.color *= rgb_to_spectrum(make_float3(
           powf(color.x, opacity), powf(color.y, opacity), powf(color.z, opacity)));
       result.scalar = max(0.0f, result.scalar - scaled);
+      if (lit) {
+        /* Each density sample contributes independently before the span clamp. */
+        power += max(0.0f, 1.0f - expf(-scaled));
+      }
     }
+  }
+  if (lit) {
+    *reflection += native_fog_reflection_rgb(kg, offset) * min(1.0f, power);
+    /* Unshadowed illuminance covers the full geometric span for each density sample.
+     * Only the ambient response clamps the combined power. */
+    float3 direct = native_fog_reflection_rgb(kg, offset + NATIVE_FOG_DIRECT_OFFSET);
+    const float3 tint = native_fog_reflection_rgb(kg, offset + NATIVE_FOG_POSITIONAL_TINT_OFFSET);
+    if (!is_zero(tint)) {
+      const float3 midpoint = ray->P + ray->D * (start + 0.5f * span);
+      direct += tint * native_fog_positional_illumination(kg, midpoint);
+    }
+    *reflection += direct * (2.5f * power);
   }
   return result;
 }
@@ -431,7 +451,8 @@ ccl_device_inline NativeFogTransmission native_global_volume_transmission(
     }
     NativeFogTransmission factor;
     if (volume.native_fog_flags & NATIVE_VOLUME_MIST) {
-      factor = native_mist_transmission(kg, volume, ray, start, previous_distance, span);
+      factor = native_mist_transmission(
+          kg, volume, ray, start, previous_distance, span, shadow ? nullptr : reflection);
     }
     else if (volume.native_fog_flags & NATIVE_VOLUME_HAZE) {
       factor = native_haze_transmission(

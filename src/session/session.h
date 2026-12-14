@@ -46,6 +46,7 @@ class SessionParams {
   bool background;
 
   int samples;
+  bool ordered_sample_updates = false;
   bool use_sample_subset;
   int sample_subset_offset;
   int sample_subset_length;

@@ -81,6 +81,7 @@ NODE_DEFINE(Shader)
   SOCKET_COLOR(native_specular_color, "Native Specular Color", zero_float3());
   SOCKET_VECTOR(native_specular_smoothness, "Native Specular Smoothness", zero_float3());
   SOCKET_VECTOR(native_specular_weights, "Native Specular Weights", zero_float3());
+  SOCKET_VECTOR(native_specular_anisotropy, "Native Specular Anisotropy", zero_float3());
 
   return type;
 }
@@ -722,6 +723,10 @@ void ShaderManager::device_update_common(Device * /*device*/,
     kshader->native_specular_exponent2 = floorf(smoothness.y * 0.5f);
     kshader->native_specular_weight1 = weights.x;
     kshader->native_specular_weight2 = weights.y;
+    const float3 axis = shader->get_native_specular_anisotropy();
+    kshader->native_specular_axis_x = axis.x;
+    kshader->native_specular_axis_y = axis.y;
+    kshader->native_specular_axis_z = axis.z;
 
     const uint32_t cryptomatte_id = util_murmur_hash3(
         shader->name.c_str(), shader->name.length(), 0);

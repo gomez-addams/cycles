@@ -30,35 +30,37 @@ ccl_device_inline bool triangle_intersect(KernelGlobals kg,
                                           const uint visibility,
                                           const int object,
                                           const int prim,
-                                          const int prim_addr)
+                                          const int prim_addr,
+                                          const float3 rim_hit = make_float3(FLT_MAX, 0.0f, 0.0f))
 {
-  const int position_offset = kernel_data_fetch(objects, object).position_offset;
-  const uint3 tri_vindex = kernel_data_fetch(tri_vindex, prim);
-  const float3 tri_a = kernel_data_fetch(tri_verts, position_offset + tri_vindex.x);
-  const float3 tri_b = kernel_data_fetch(tri_verts, position_offset + tri_vindex.y);
-  const float3 tri_c = kernel_data_fetch(tri_verts, position_offset + tri_vindex.z);
-
-  float t;
-  float u;
-  float v;
-  if (ray_triangle_intersect(P, dir, tmin, tmax, tri_a, tri_b, tri_c, &u, &v, &t)) {
-#if defined(__VISIBILITY_FLAG__) && !defined(__KERNEL_HIPRT__)
-    /* Visibility flag test. we do it here under the assumption that most triangles are culled by
-     * node flags.
-     * Note that HIP-RT performs visibility check on the instance level. */
-    if (kernel_data_fetch(prim_visibility, prim_addr) & visibility)
-#endif
-    {
-      isect->object = object;
-      isect->prim = prim;
-      isect->type = PRIMITIVE_TRIANGLE;
-      isect->u = u;
-      isect->v = v;
-      isect->t = t;
-      return true;
+  float t = rim_hit.x;
+  float u = rim_hit.y;
+  float v = rim_hit.z;
+  if (t == FLT_MAX) {
+    const int position_offset = kernel_data_fetch(objects, object).position_offset;
+    const uint3 tri_vindex = kernel_data_fetch(tri_vindex, prim);
+    const float3 tri_a = kernel_data_fetch(tri_verts, position_offset + tri_vindex.x);
+    const float3 tri_b = kernel_data_fetch(tri_verts, position_offset + tri_vindex.y);
+    const float3 tri_c = kernel_data_fetch(tri_verts, position_offset + tri_vindex.z);
+    if (!ray_triangle_intersect(P, dir, tmin, tmax, tri_a, tri_b, tri_c, &u, &v, &t)) {
+      return false;
     }
   }
-  return false;
+#if defined(__VISIBILITY_FLAG__) && !defined(__KERNEL_HIPRT__)
+  /* Visibility flag test. we do it here under the assumption that most triangles are culled by
+   * node flags.
+   * Note that HIP-RT performs visibility check on the instance level. */
+  if (!(kernel_data_fetch(prim_visibility, prim_addr) & visibility)) {
+    return false;
+  }
+#endif
+  isect->object = object;
+  isect->prim = prim;
+  isect->type = PRIMITIVE_TRIANGLE;
+  isect->u = u;
+  isect->v = v;
+  isect->t = t;
+  return true;
 }
 
 /* Special ray intersection routines for subsurface scattering. In that case we

@@ -81,6 +81,7 @@ class Object : public Node {
   NODE_SOCKET_API_ARRAY(array<float>, native_haze)
   /* -1 when XML omits sidedness, otherwise 0 for one-sided or 1 for two-sided. */
   NODE_SOCKET_API(int, native_shadow_two_sided)
+  NODE_SOCKET_API(bool, native_receive_shadows)
   /* -1 when no native scalar surface transmission was authored. */
   NODE_SOCKET_API(float, native_surface_transmission)
 
@@ -99,6 +100,11 @@ class Object : public Node {
   int index;
 
   unique_ptr<Scene::NativeGlobalVolume> native_bounded_mist;
+  unique_ptr<KernelNativeDisc> native_disc;
+  unique_ptr<KernelNativeCap> native_cap;
+
+  /* XML sphere geometry also intersects the exit surface from inside. */
+  bool is_closed_sphere = false;
 
   /* Standalone world-space analytic surface with no finite BVH bounds. */
   bool is_native_plane = false;

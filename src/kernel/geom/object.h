@@ -28,6 +28,27 @@ enum ObjectTransform {
 
 enum ObjectVectorTransform { OBJECT_PASS_MOTION_PRE = 0, OBJECT_PASS_MOTION_POST = 1 };
 
+/* Native discs are uploaded in increasing object index order. */
+ccl_device_inline int object_native_disc_index(KernelGlobals kg, const int object)
+{
+  int last = kernel_data.bvh.num_native_discs;
+  int first = 0;
+  while (first < last) {
+    const int middle = first + (last - first) / 2;
+    const ccl_global KernelNativeDisc &disc = kernel_data_fetch(native_discs, middle);
+    if (disc.object < object) {
+      first = middle + 1;
+    }
+    else if (disc.object > object) {
+      last = middle;
+    }
+    else {
+      return middle;
+    }
+  }
+  return -1;
+}
+
 /* Object to world space transformation */
 
 ccl_device_inline Transform object_fetch_transform(KernelGlobals kg,

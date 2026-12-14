@@ -546,6 +546,9 @@ void Mesh::compute_bounds()
     bnds.grow(zero_float3());
   }
 
+  if (has_native_disc_rim()) {
+    bnds.grow(native_disc_rim_bounds);
+  }
   bounds = bnds;
 }
 

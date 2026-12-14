@@ -438,6 +438,8 @@ inline TReturnType metalrt_visibility_test_shadow(
                METALRT_TAGS METALRT_LIMITS)]] PrimitiveIntersectionResult
 __intersection__tri(constant KernelParamsMetal &launch_params_metal [[buffer(1)]],
                     ray_data MetalKernelContext::MetalRTIntersectionPayload &payload [[payload]],
+                    const float ray_tmin [[min_distance]],
+                    const float t [[distance]],
                     const unsigned int object [[instance_id]],
                     const uint primitive_id_offset [[user_instance_id]],
                     const unsigned int primitive_id [[primitive_id]])
@@ -453,8 +455,36 @@ __intersection__tri(constant KernelParamsMetal &launch_params_metal [[buffer(1)]
     return result;
   }
 
-  result.accept = (payload.self_object != object ||
-                   payload.self_prim != (primitive_id + primitive_id_offset));
+  const uint prim = primitive_id + primitive_id_offset;
+  result.accept = (payload.self_object != object || payload.self_prim != prim);
+  /* MetalRT can report a positive distance to the other half of a flat quad
+   * when a bounce starts on its diagonal. Do not raise tmin: a distinct
+   * nearby layer or a folded neighbor can be a real hit. */
+  if (result.accept && payload.self_object == object && payload.self_prim != PRIM_NONE &&
+      ray_tmin == 0.0f &&
+      (payload.visibility & PATH_RAY_VISIBILITY_OBJECT_ALL) == PATH_RAY_VISIBILITY_DIFFUSE &&
+      (launch_params_metal.data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) &&
+      kernel_data_fetch(objects, object).primitive_type == PRIMITIVE_TRIANGLE)
+  {
+    const uint3 a = kernel_data_fetch(tri_vindex, payload.self_prim);
+    const uint3 b = kernel_data_fetch(tri_vindex, prim);
+    const bool x = metal::any(a == b.x);
+    const bool y = metal::any(a == b.y);
+    const bool z = metal::any(a == b.z);
+    if (int(x) + int(y) + int(z) == 2) {
+      const int offset = kernel_data_fetch(objects, object).position_offset;
+      const float3 p = kernel_data_fetch(tri_verts, offset + a.x);
+      const float3 q = kernel_data_fetch(tri_verts, offset + a.y);
+      const float3 r = kernel_data_fetch(tri_verts, offset + a.z);
+      const float3 s = kernel_data_fetch(tri_verts, offset + (!x ? b.x : !y ? b.y : b.z));
+      /* Compare stored coordinates directly. A rounded triple product can
+       * vanish for a real fold. Leave other orientations to normal traversal. */
+      if (metal::any((p == q) & (p == r) & (p == s))) {
+        const float3 extent = metal::max(metal::abs(q - p), metal::abs(r - p));
+        result.accept = t > 8.0f * FLT_EPSILON * metal::max(extent.x, metal::max(extent.y, extent.z));
+      }
+    }
+  }
   return result;
 }
 

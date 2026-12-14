@@ -68,7 +68,13 @@ void BVHBuild::add_reference_triangles(BoundBox &root,
     const packed_float3 *verts = mesh->get_position();
     if (!has_motion) {
       BoundBox bounds = BoundBox::empty;
-      t.bounds_grow(verts, bounds);
+      if (mesh->has_native_disc_rim()) {
+        /* Either triangle can own hits on the analytic disc's diagonal. */
+        bounds = mesh->bounds;
+      }
+      else {
+        t.bounds_grow(verts, bounds);
+      }
       if (bounds.valid() && t.valid(verts)) {
         references.push_back(BVHReference(bounds, j, object_index, primitive_type));
         root.grow(bounds);

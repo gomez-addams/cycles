@@ -944,6 +944,7 @@ static_assert(sizeof(SVMNodeClosureWeight) % sizeof(uint) == 0);
 struct SVMNodeSetNativeSpecularInputs {
   SVMInputFloat strength;
   SVMInputFloat3 normal;
+  SVMInputFloat3 tint;
 };
 static_assert(alignof(SVMNodeSetNativeSpecularInputs) <= alignof(uint));
 static_assert(sizeof(SVMNodeSetNativeSpecularInputs) % sizeof(uint) == 0);
@@ -1073,6 +1074,13 @@ struct SVMNodeSimpleBsdfData {
 static_assert(alignof(SVMNodeSimpleBsdfData) <= alignof(uint));
 static_assert(sizeof(SVMNodeSimpleBsdfData) % sizeof(uint) == 0);
 
+struct SVMNodeTransparentBsdfData {
+  SVMInputFloat native_transparency;
+  SVMInputFloat native_importance_threshold;
+};
+static_assert(alignof(SVMNodeTransparentBsdfData) <= alignof(uint));
+static_assert(sizeof(SVMNodeTransparentBsdfData) % sizeof(uint) == 0);
+
 /* Diffuse BSDF. */
 struct SVMNodeDiffuseBsdfData {
   SVMInputFloat3 color;
@@ -1108,6 +1116,10 @@ struct SVMNodeGlossyBsdfData {
   SVMInputFloat roughness;
   SVMInputFloat anisotropy;
   SVMInputFloat rotation;
+  SVMInputFloat native_reflectivity;
+  SVMInputFloat native_importance_threshold;
+  int native_reflection_limit;
+  float native_reflection_cone;
   SVMStackOffset normal_offset;
   SVMStackOffset tangent_offset;
   uint8_t _pad[2];
@@ -1121,7 +1133,10 @@ struct SVMNodeRefractionBsdfData {
   SVMInputFloat ior;
   SVMStackOffset normal_offset;
   uint8_t allow_same_side_transmission;
-  uint8_t _pad[2];
+  uint8_t native_dielectric_medium;
+  uint8_t _pad;
+  SVMInputFloat native_dielectric_transparency;
+  float native_dielectric_threshold;
 };
 static_assert(alignof(SVMNodeRefractionBsdfData) <= alignof(uint));
 static_assert(sizeof(SVMNodeRefractionBsdfData) % sizeof(uint) == 0);

@@ -1134,10 +1134,12 @@ void SVMCompiler::compile_type(Shader *shader, ShaderGraph *graph, ShaderType ty
     }
 
     if (type == SHADER_TYPE_SURFACE) {
-      /* The direct highlight is evaluated independently of BSDF closure weights. */
+      /* Native surface outputs are evaluated independently of BSDF closure weights. */
       ShaderNodeSet dependencies;
       find_dependencies(dependencies, state.nodes_done, output->input("Native Specular Strength"));
       find_dependencies(dependencies, state.nodes_done, output->input("Native Specular Normal"));
+      find_dependencies(dependencies, state.nodes_done, output->input("Native Specular Tint"));
+      find_dependencies(dependencies, state.nodes_done, output->input("Native Gather Selector"));
       generate_svm_nodes(dependencies, &state);
       generate_node(output, state.nodes_done);
       state.nodes_done.insert(output);

@@ -73,6 +73,10 @@ void Geometry::compute_bvh(Device *device,
 
       BVHParams bparams;
       bparams.use_spatial_split = params->use_bvh_spatial_split;
+      if (is_mesh() && static_cast<const Mesh *>(this)->has_native_disc_rim()) {
+        /* Spatial splits would clip the analytic bounds to the proxy triangles. */
+        bparams.use_spatial_split = false;
+      }
       bparams.use_compact_structure = params->use_bvh_compact_structure;
       bparams.bvh_layout = bvh_layout;
       bparams.use_unaligned_nodes = dscene->data.bvh.have_curves &&

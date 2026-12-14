@@ -168,6 +168,8 @@ class SunLight : public Light {
   NODE_SOCKET_API(bool, has_native_shadow_origin)
   NODE_SOCKET_API(float3, native_shadow_through_color)
   NODE_SOCKET_API(float, native_shadow_through_threshold)
+  NODE_SOCKET_API(int, native_shadow_miss_samples)
+  NODE_SOCKET_API(float, native_shadow_radius)
 };
 
 class BackgroundLight : public Light {

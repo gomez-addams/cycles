@@ -60,7 +60,9 @@ void Hair::Curve::bounds_grow(const int k,
   curvebounds(&lower.y, &upper.y, P, 1);
   curvebounds(&lower.z, &upper.z, P, 2);
 
-  const float mr = max(curve_radius[first_key + k], curve_radius[first_key + k + 1]);
+  const float radius = max(curve_radius[first_key + k], curve_radius[first_key + k + 1]);
+  const float mr = native_bound_scale > 0.0f ? (radius + 1.0e-5f) * native_bound_scale :
+                                               radius;
 
   bounds.grow(lower, mr);
   bounds.grow(upper, mr);
@@ -91,7 +93,9 @@ void Hair::Curve::bounds_grow(const int k,
   curvebounds(&lower.y, &upper.y, P, 1);
   curvebounds(&lower.z, &upper.z, P, 2);
 
-  const float mr = max(curve_radius[first_key + k], curve_radius[first_key + k + 1]);
+  const float radius = max(curve_radius[first_key + k], curve_radius[first_key + k + 1]);
+  const float mr = native_bound_scale > 0.0f ? (radius + 1.0e-5f) * native_bound_scale :
+                                               radius;
 
   bounds.grow(lower, mr);
   bounds.grow(upper, mr);
@@ -263,6 +267,8 @@ void Hair::clear(bool preserve_shaders)
 
   curve_first_key.clear();
   curve_shader.clear();
+  native_strand_uv.clear();
+  native_strand_bound_scale = 0.0f;
 
   attributes.clear();
   add_builtin_attributes();
@@ -418,7 +424,10 @@ void Hair::apply_transform(const Transform &tfm, const bool apply_to_motion)
   }
 }
 
-void Hair::pack_curves(Scene *scene, KernelCurve *curves, KernelCurveSegment *curve_segments)
+void Hair::pack_curves(Scene *scene,
+                       KernelCurve *curves,
+                       KernelCurveSegment *curve_segments,
+                       int native_uv_offset)
 {
   /* pack curve segments */
   const PrimitiveType type = primitive_type();
@@ -437,7 +446,8 @@ void Hair::pack_curves(Scene *scene, KernelCurve *curves, KernelCurveSegment *cu
     curves[i].shader_id = shader_id;
     curves[i].first_key = curve.first_key;
     curves[i].num_keys = curve.num_keys;
-    curves[i].type = type;
+    curves[i].native_strand_uv = native_uv_offset < 0 ? native_uv_offset :
+                                                       native_uv_offset + int(i);
 
     for (int k = 0; k < curve.num_segments(); ++k, ++index) {
       curve_segments[index].prim = prim_offset + i;

@@ -13,6 +13,13 @@ KERNEL_STRUCT_MEMBER(path, uint, native_raydiosity_probe_sample, KERNEL_FEATURE_
 KERNEL_STRUCT_MEMBER(path, float, native_global_volume_distance, KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME)
 KERNEL_STRUCT_MEMBER(path, float, native_fog_scalar_transmission, KERNEL_FEATURE_NATIVE_FOG_FILM)
 KERNEL_STRUCT_MEMBER(path, float, native_film_transmission_weight, KERNEL_FEATURE_NATIVE_FOG_FILM)
+KERNEL_STRUCT_MEMBER(path, float, native_ray_importance, KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE)
+KERNEL_STRUCT_MEMBER(path, uint16_t, native_cone_bounce, KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE)
+/* Sixteen two-bit medium IDs. An empty stack selects the world IOR. */
+KERNEL_STRUCT_MEMBER(path, uint32_t, native_dielectric_media, KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS)
+/* The next ray starts at a projected dielectric hit. */
+KERNEL_STRUCT_MEMBER(path, uint8_t, native_cap_secondary, KERNEL_FEATURE_NATIVE_CAP_MINIMUM)
+KERNEL_STRUCT_MEMBER(path, int, native_cap_owner, KERNEL_FEATURE_NATIVE_CAP_OWNERS)
 /* Index of a pixel within the device render buffer where this path will write its result.
  * To get an actual offset within the buffer the value needs to be multiplied by the
  * `kernel_data.film.pass_stride`.

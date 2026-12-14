@@ -50,8 +50,9 @@ ccl_device_forceinline float3 integrate_surface_ray_offset(KernelGlobals kg,
                                                            const float3 ray_P,
                                                            const float3 ray_D)
 {
-  /* No ray offset needed for other primitive types. */
-  if (!(sd->type & PRIMITIVE_TRIANGLE)) {
+  /* A marked disc rejects its entire object on secondary rays, including
+   * the other proxy triangle. Preserve the analytic hit across its seam. */
+  if (!(sd->type & PRIMITIVE_TRIANGLE) || (sd->object_flag & SD_OBJECT_NATIVE_DISC_RIM)) {
     return ray_P;
   }
 
@@ -314,7 +315,8 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
 
 ccl_device_inline Spectrum integrate_surface_native_specular(KernelGlobals kg,
                                                               ccl_private const ShaderData *sd,
-                                                              ccl_private const LightSample *ls)
+                                                              ccl_private const LightSample *ls,
+                                                              ccl_private Spectrum *shadow_lobe)
 {
   if ((ls->shader & SHADER_EXCLUDE_GLOSSY) ||
       (ls->type != LIGHT_SUN && ls->type != LIGHT_POINT && ls->type != LIGHT_SPOT))
@@ -348,7 +350,27 @@ ccl_device_inline Spectrum integrate_surface_native_specular(KernelGlobals kg,
   }
 
   const ccl_global KernelShader &shader = kernel_data_fetch(shaders, (sd->shader & SHADER_MASK));
-  const float x = saturatef(normal_half * normal_half / len_squared(half_vector));
+  float x = saturatef(normal_half * normal_half / len_squared(half_vector));
+  const float3 axis = make_float3(shader.native_specular_axis_x,
+                                  shader.native_specular_axis_y,
+                                  shader.native_specular_axis_z);
+  if (!is_zero(axis)) {
+    /* SfSurfaceShader, SrPrepareAnisotropicLighting. The authored planar axis need
+     * not be perpendicular to the shading normal. Keep the raw cross product. */
+    const float amplitude = len(axis);
+    const float3 binormal = cross(normal, axis / amplitude);
+    const float3 h = safe_normalize(half_vector);
+    const float dn = dot(h, normal);
+    const float db = min(amplitude, 1.0f) * dot(h, binormal);
+    const float norm = dn * dn + db * db;
+    const float3 aligned = norm < 1.0e-14f ? normal :
+                                              (dn * normal + db * binormal) / sqrtf(norm);
+    x = saturatef(dot(h, aligned));
+    if (x <= 0.0f) {
+      return zero_spectrum();
+    }
+    strength *= dot(normal, light_direction);
+  }
   float lobe = (shader.native_specular_exponent1 == 0.0f) ?
                    1.0f :
                    powf(x, shader.native_specular_exponent1);
@@ -358,9 +380,12 @@ ccl_device_inline Spectrum integrate_surface_native_specular(KernelGlobals kg,
                              powf(x, shader.native_specular_exponent2);
     lobe = lobe * shader.native_specular_weight1 + second * shader.native_specular_weight2;
   }
-  const float3 color = make_float3(shader.native_specular_color[0],
-                                  shader.native_specular_color[1],
-                                  shader.native_specular_color[2]);
+  float3 color = make_float3(shader.native_specular_color[0],
+                             shader.native_specular_color[1],
+                             shader.native_specular_color[2]);
+  if (sd->runtime_flag & SR_NATIVE_SPECULAR_INPUTS) {
+    color *= float3(sd->native_specular_tint);
+  }
 
   float light_weight = ls->eval_fac / ls->pdf;
   if (!is_sun && !light.spot.is_sphere && !light.spot.normalize && light.spot.radius > 0.0f) {
@@ -369,6 +394,9 @@ ccl_device_inline Spectrum integrate_surface_native_specular(KernelGlobals kg,
     const float area = M_PI_F * sqr(light.spot.radius);
     light_weight = ls->eval_fac * area / (ls->pdf_selection * sqr(ls->t));
   }
+  /* Native shadow testing precedes the final multiplication by the surface's
+   * specular reflectivity (SrComputeDiffuseAndShadowColors). */
+  *shadow_lobe = rgb_to_spectrum(color) * (lobe * M_1_PI_F);
   return rgb_to_spectrum(color) * (strength * lobe * M_1_PI_F * light_weight);
 }
 
@@ -404,6 +432,7 @@ ccl_device
 
   LightSample ls ccl_optional_struct_init;
   int mnee_vertex_count = 0;  // NOLINT
+  float2 light_position_sample = zero_float2();
 
 #ifdef __MNEE__
   if ((kernel_data.kernel_features & KERNEL_FEATURE_MNEE) &&
@@ -419,17 +448,19 @@ ccl_device
     const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
     const uint bounce = INTEGRATOR_STATE(state, path, bounce);
     float3 rand_light = path_state_rng_3D(kg, rng_state, PRNG_LIGHT);
+    light_position_sample = make_float2(rand_light);
     /* The flat distribution assigns equal intervals to analytic lights. For
-     * fixed primary rays visit each sun once per cycle, keeping the existing
+     * fixed primary rays visit each hard light once per cycle, keeping the existing
      * selection PDF and ordinary sampling on all subsequent paths. */
-    if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_BALANCED_SUNS) &&
+    const bool balance_spots = kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_BALANCED_SPOTS;
+    if ((balance_spots || (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_BALANCED_SUNS)) &&
         (INTEGRATOR_STATE(state, path, visibility) & PATH_RAY_VISIBILITY_CAMERA) && bounce == 0 &&
         INTEGRATOR_STATE(state, path, transparent_bounce) == 0 &&
         !kernel_data.integrator.use_light_tree) {
       const int count = kernel_data.integrator.num_lights;
       if (count > 1 && count <= 32 &&
           count == kernel_data.integrator.num_distribution &&
-          count == kernel_data.integrator.num_distant_lights &&
+          (balance_spots || count == kernel_data.integrator.num_distant_lights) &&
           kernel_data.integrator.num_background_lights == 0) {
         /* The first sample can use a different RNG scramble. The render
          * buffer index stays fixed for all samples in this pixel's tile. */
@@ -456,6 +487,18 @@ ccl_device
 
   if (ls.type == LIGHT_SUN && !light_link_glossy_path_match(kg, state, ls.object)) {
     return SHADER_EVAL_EMPTY;
+  }
+  bool native_soft_sun = false;
+  if (ls.type == LIGHT_SUN && mnee_vertex_count == 0) {
+    const ccl_global KernelLight &light = kernel_data_fetch(lights, ls.prim);
+    if (native_projected_soft_sun(kg, light)) {
+      native_soft_sun = true;
+      ls.P = ls.Ng = light.co;
+      ls.D = -light.co;
+      ls.pdf = ls.pdf_selection;
+      ls.eval_fac = 1.0f;
+      ls.shader &= ~SHADER_USE_MIS;
+    }
   }
   kernel_assert(ls.pdf != 0.0f);
 
@@ -506,6 +549,7 @@ ccl_device
   }
 
   Ray ray ccl_optional_struct_init;
+  bool native_sun_shadow = false;
 
 #ifdef __MNEE__
   if (mnee_vertex_count > 0) {
@@ -525,13 +569,20 @@ ccl_device
     const Spectrum light_weight = light_shader_eval * ls.eval_fac / ls.pdf;
     bsdf_eval_mul(&bsdf_eval, light_weight * mis_weight);
 
+    Spectrum shadow_lobe = zero_spectrum();
     if (has_native_specular) {
       /* This lobe is sampled only by next-event estimation. */
-      const Spectrum specular = integrate_surface_native_specular(kg, sd, &ls) * light_shader_eval *
-                                native_specular_gain;
+      const Spectrum specular = integrate_surface_native_specular(kg, sd, &ls, &shadow_lobe) *
+                                light_shader_eval * native_specular_gain;
       bsdf_eval.glossy += specular;
       bsdf_eval.sum += specular;
     }
+
+    /* The mapped single-sun path tests each unoccluded lobe separately. */
+    const float lighting_threshold = kernel_data.integrator.native_mapped_dielectric_lighting_threshold;
+    const bool skip_dim_shadow = ls.type == LIGHT_SUN && lighting_threshold > 0.0f &&
+        reduce_max(fabs(bsdf_eval.diffuse)) * ls.pdf_selection <= lighting_threshold &&
+        reduce_max(fabs(shadow_lobe * light_shader_eval)) <= lighting_threshold;
 
     /* Path termination for constant light shader. */
     if (is_constant_light_shader && !(kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_TREE)) {
@@ -547,7 +598,17 @@ ccl_device
     }
 
     /* Create shadow ray. */
-    light_sample_to_surface_shadow_ray(kg, sd, &ls, &ray);
+    native_sun_shadow = light_sample_to_native_sun_shadow_ray(
+        kg, state, sd, &ls, native_soft_sun, light_position_sample, &ray);
+    if (!native_sun_shadow) {
+      light_sample_to_surface_shadow_ray(kg, sd, &ls, &ray);
+    }
+    if (skip_dim_shadow ||
+        (sd->object != OBJECT_NONE && (sd->object_flag & SD_OBJECT_NO_RECEIVE_SHADOWS)))
+    {
+      /* Use the same no-intersection signal as a light with shadow casting disabled. */
+      ray.tmin = FLT_MAX;
+    }
 
 #ifdef __RAY_DIFFERENTIALS__
     /* Widen ray differences, with same logic as forward sampling to ensure
@@ -556,7 +617,7 @@ ccl_device
 #endif
   }
 
-  if (ray.self.object != OBJECT_NONE) {
+  if (!native_sun_shadow && ray.self.object != OBJECT_NONE) {
     ray.P = integrate_surface_ray_offset(kg, sd, ray.P, ray.D);
   }
 
@@ -574,10 +635,10 @@ ccl_device
     float3 cone = INTEGRATOR_STATE(state, path, native_texture_cone);
     if (cone.y >= 0.0f) {
       if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER) &&
-          !is_constant_light_shader && mnee_vertex_count == 0 && ls.type == LIGHT_POINT &&
-          kernel_data_fetch(lights, ls.prim).spot.radius == 0.0f)
+          !is_constant_light_shader && mnee_vertex_count == 0 && ls.type == LIGHT_POINT)
       {
-        /* Save the incoming footprint before advancing the cone along the shadow ray. */
+        /* A disk sample changes visibility, but the projector still uses the original
+         * receiver and incoming footprint before the cone advances along the shadow ray. */
         const float incidence = saturatef(fabsf(dot(sd->wi, sd->Ng)));
         const float reduction = incidence * (2.0f - incidence);
         const float distance = max(0.0f, sd->ray_length - cone.z);
@@ -591,10 +652,21 @@ ccl_device
               world_spot;
         }
       }
-      cone.x += 2.0f * cone.y * max(0.0f, sd->ray_length - cone.z);
-      /* Account for the renderer's shadow origin offset relative to the hit. */
-      cone.z = 0.5f * kernel_data.integrator.native_texture_cone_min_distance -
-               dot(ray.P - sd->P, ray.D);
+      if (native_sun_shadow) {
+        /* A caustics map samples the shadow cone seeded with the incoming diameter
+         * (SfRayTracer.cpp, SrDouble). Keep the projected dielectric convention separate. */
+        const float spread = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS) ?
+                                 2.0f :
+                                 1.0f;
+        cone.x += spread * cone.y * max(0.0f, sd->ray_length - cone.z);
+        cone.z = 0.0f;
+      }
+      else {
+        cone.x += 2.0f * cone.y * max(0.0f, sd->ray_length - cone.z);
+        /* Account for the renderer's shadow origin offset relative to the hit. */
+        cone.z = 0.5f * kernel_data.integrator.native_texture_cone_min_distance -
+                 dot(ray.P - sd->P, ray.D);
+      }
       INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_texture_cone) = cone;
     }
   }
@@ -607,6 +679,20 @@ ccl_device
         light.sun.native_shadow_through_color;
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_shadow_through_threshold) =
         light.sun.native_shadow_through_threshold;
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_MINIMUM) && native_sun_shadow &&
+        light.sun.angle == 0.0f && light.sun.native_shadow_miss_samples == 1)
+    {
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_cap_near) =
+          make_float2(0.0f, 0.5f * kernel_data.integrator.native_texture_cone_min_distance);
+    }
+    /* Narrow cones collapse to one ray at the receiver. Keep the soft light's
+     * threshold out of the hard-shadow surface cutoff in either case. */
+    if (light.sun.native_shadow_miss_samples > 1) {
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_shadow_miss_samples) =
+          2.0f * light.sun.native_shadow_radius / ray.tmax < 1.0e-3f ?
+              0 :
+              light.sun.native_shadow_miss_samples;
+    }
   }
 
   if (is_transmission) {
@@ -645,16 +731,243 @@ ccl_device
 }
 
 /* Path tracing: bounce off or through surface with new direction. */
+ccl_device_inline bool native_reflectivity_above_cutoff(const float3 color,
+                                                       const float threshold,
+                                                       const int depth)
+{
+  /* The native channel factors are rounded to float before applying the threshold. */
+  const float3 weights = depth == 0 ? make_float3(2.25f, 0x1.766666p+0f, 4.5f) :
+                                     make_float3(4.5f, 0x1.766666p+1f, 9.0f);
+  const float3 cutoff = threshold * weights;
+  return color.x > cutoff.x || color.y > cutoff.y || color.z > cutoff.z;
+}
+
+ccl_device_inline int native_dielectric_continue(KernelGlobals kg,
+                                                  IntegratorState state,
+                                                  const ccl_private ShaderData *sd,
+                                                  const Spectrum weight,
+                                                  float3 direction,
+                                                  const uint media,
+                                                  const float next_importance,
+                                                  const bool reflected,
+                                                  const bool background_fallback)
+{
+  direction = normalize(direction);
+  const float ray_min = kernel_data.integrator.native_texture_cone_min_distance;
+  const float3 origin = ray_min > 0.0f ? sd->P : integrate_surface_ray_offset(kg, sd, sd->P, direction);
+  INTEGRATOR_STATE_WRITE(state, ray, P) = origin;
+  INTEGRATOR_STATE_WRITE(state, ray, D) = direction;
+  INTEGRATOR_STATE_WRITE(state, ray, tmin) = ray_min;
+  INTEGRATOR_STATE_WRITE(state, ray, tmax) = FLT_MAX;
+#ifdef __RAY_DIFFERENTIALS__
+  INTEGRATOR_STATE_WRITE(state, ray, dP) = differential_make_compact(sd->dP);
+#endif
+  INTEGRATOR_STATE_WRITE(state, path, throughput) *= weight;
+  INTEGRATOR_STATE_WRITE(state, path, native_dielectric_media) = media;
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_MINIMUM) {
+    INTEGRATOR_STATE_WRITE(state, path, native_cap_secondary) = 1;
+  }
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_PASSES) &&
+      INTEGRATOR_STATE(state, path, bounce) == 0)
+  {
+    INTEGRATOR_STATE_WRITE(state, path, pass_diffuse_weight) = zero_spectrum();
+    INTEGRATOR_STATE_WRITE(state, path, pass_glossy_weight) = reflected ? one_spectrum() :
+                                                                        zero_spectrum();
+  }
+
+  float3 cone = INTEGRATOR_STATE(state, path, native_texture_cone);
+  const int label = LABEL_SINGULAR | (reflected ? LABEL_REFLECT : LABEL_TRANSMIT);
+  path_state_next(kg, state, label, sd->runtime_flag, false, next_importance);
+  if (cone.y >= 0.0f) {
+    const float spread = kernel_data.integrator.native_dielectric_rgb_cutoff.w >= 0.0f ? 2.0f : 1.0f;
+    cone.x += spread * cone.y * max(0.0f, sd->ray_length - cone.z);
+    /* Native starts the cone half a minimum along the secondary ray.
+     * Keep the full intersection minimum when tracing from the hit itself. */
+    cone.z = 0.5f * ray_min - dot(origin - sd->P, direction);
+    INTEGRATOR_STATE_WRITE(state, path, native_texture_cone) = cone;
+  }
+  return background_fallback ? LABEL_NATIVE_BACKGROUND_FALLBACK : label;
+}
+
+ccl_device int integrate_surface_native_dielectric(KernelGlobals kg,
+                                                   IntegratorState state,
+                                                   const ccl_private ShaderData *sd,
+                                                   const ccl_private MicrofacetBsdf *bsdf,
+                                                   const ccl_private NativeDielectric *dielectric)
+{
+  const float3 color = spectrum_to_rgb(bsdf->weight);
+  const float3 cutoff = make_float3(kernel_data.integrator.native_dielectric_rgb_cutoff);
+  if (!(color.x > cutoff.x || color.y > cutoff.y || color.z > cutoff.z)) {
+    return LABEL_NONE;
+  }
+
+  if (INTEGRATOR_STATE(state, path, transmission_bounce) >=
+      kernel_data.integrator.native_dielectric_transmission_limit)
+  {
+    /* The current ray selects the appropriate background. Its direction is unchanged. */
+    INTEGRATOR_STATE_WRITE(state, path, throughput) *= bsdf->weight;
+    return LABEL_NATIVE_BACKGROUND_FALLBACK;
+  }
+
+  const float next_importance = INTEGRATOR_STATE(state, path, native_ray_importance) *
+                               dielectric->transparency * 0.95f;
+  if (next_importance < dielectric->threshold) {
+    return LABEL_NONE;
+  }
+
+  uint media = INTEGRATOR_STATE(state, path, native_dielectric_media);
+  const float4 indices = kernel_data.integrator.native_dielectric_ior;
+  const float surface_ior = indices[dielectric->medium];
+  const bool entering = !(sd->runtime_flag & SR_BACKFACING);
+  const float other_ior = indices[entering ? (media & 3u) : ((media >> 2u) & 3u)];
+  const bool straight = entering ? fabsf(other_ior - surface_ior) <= 1.0e-5f :
+                                   media == 0u || other_ior == surface_ior;
+  const float ratio = entering ? other_ior / surface_ior : surface_ior / other_ior;
+
+  float3 direction = -sd->wi;
+  const float incident_cosine = dot(sd->wi, bsdf->N);
+  const float discriminant = straight || incident_cosine >= 1.0f ?
+                                 1.0f :
+                                 1.0f - ratio * ratio * (1.0f - incident_cosine * incident_cosine);
+  const bool reflected = discriminant < 0.0f;
+  bool background_fallback = false;
+  if (reflected) {
+    const int depth = INTEGRATOR_STATE(state, path, glossy_bounce);
+    const int limit = kernel_data.integrator.native_dielectric_reflection_limit;
+    if (!native_reflectivity_above_cutoff(color, dielectric->threshold, depth) ||
+        (limit > 0 && depth >= limit))
+    {
+      return LABEL_NONE;
+    }
+    background_fallback = limit == 0;
+    direction = 2.0f * incident_cosine * bsdf->N - sd->wi;
+  }
+  else {
+    if (!straight && incident_cosine < 1.0f) {
+      direction = ratio * direction +
+                  (ratio * incident_cosine - sqrtf(discriminant)) * bsdf->N;
+    }
+    /* Even matched entries push. An exit uses the hit material's IOR and pops
+     * the top entry rather than checking its identity. An outside exit is straight. */
+    media = entering ? ((media << 2u) | dielectric->medium) : media >> 2u;
+  }
+
+  return native_dielectric_continue(
+      kg, state, sd, bsdf->weight, direction, media, next_importance, reflected, background_fallback);
+}
+
+/* The fixed-raster sample cycle contains a mirror slot for each possible hit and
+ * one all-transmission slot. Local lighting is already evaluated. Of the slots
+ * sharing this prefix one takes the mirror, the rest continue through glass.
+ * Compensate only radiance, preserving native importance and RGB thresholds. */
+ccl_device_inline int integrate_surface_mapped_mirror(KernelGlobals kg,
+                                                      IntegratorState state,
+                                                      const ccl_private ShaderData *sd,
+                                                      const int remaining)
+{
+  for (int i = 0; i < sd->num_closure; ++i) {
+    const ccl_private ShaderClosure *sc = &sd->closure[i];
+    if (sc->type != CLOSURE_BSDF_MICROFACET_GGX_ID) {
+      continue;
+    }
+    const ccl_private MicrofacetBsdf *bsdf = (const ccl_private MicrofacetBsdf *)sc;
+    if (bsdf->fresnel_type != MicrofacetFresnel::NONE || !bsdf->fresnel) {
+      continue;
+    }
+    const ccl_private NativeMirrorImportance *mirror = (const ccl_private NativeMirrorImportance *)bsdf->fresnel;
+    if (mirror->one_minus_cos_angle != NATIVE_PROJECTED_MIRROR_AXIS_ONLY) {
+      continue;
+    }
+    const bool fallback = kernel_data.integrator.native_dielectric_reflection_limit == 0;
+    const float importance = INTEGRATOR_STATE(state, path, native_ray_importance) *
+                             mirror->reflectivity * 0.95f;
+    if ((!fallback && importance < mirror->threshold) ||
+        !native_reflectivity_above_cutoff(spectrum_to_rgb(sc->weight), mirror->threshold, 0))
+    {
+      return LABEL_NONE;
+    }
+    return native_dielectric_continue(kg,
+                                      state,
+                                      sd,
+                                      sc->weight * float(remaining),
+                                      mirror->cone_axis,
+                                      INTEGRATOR_STATE(state, path, native_dielectric_media),
+                                      importance,
+                                      true,
+                                      fallback);
+  }
+  return LABEL_NONE;
+}
+
 ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
     KernelGlobals kg,
     IntegratorState state,
     ccl_private ShaderData *sd,
     const ccl_private RNGState *rng_state,
-    const bool native_surface_budget)
+    const bool native_surface_budget,
+    const bool native_at_limit)
 {
   /* Sample BSDF or BSSRDF. */
   if (!(sd->runtime_flag & (SR_BSDF | SR_BSSRDF))) {
     return LABEL_NONE;
+  }
+
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS) {
+    const bool paired = kernel_data.integrator.use_native_mapped_mirror;
+    if (paired && INTEGRATOR_STATE(state, path, glossy_bounce) == 0) {
+      const int depth = INTEGRATOR_STATE(state, path, transmission_bounce);
+      const int period = kernel_data.integrator.native_dielectric_transmission_limit + 2;
+      const int remaining = period - depth;
+      if (INTEGRATOR_STATE(state, path, sample) % period == depth) {
+        return integrate_surface_mapped_mirror(kg, state, sd, remaining);
+      }
+      INTEGRATOR_STATE_WRITE(state, path, throughput) *= float(remaining) / float(remaining - 1);
+    }
+    for (int i = 0; i < sd->num_closure; i++) {
+      const ccl_private ShaderClosure *sc = &sd->closure[i];
+      if (sc->type == CLOSURE_BSDF_MICROFACET_GGX_REFRACTION_ID) {
+        const ccl_private MicrofacetBsdf *bsdf = (const ccl_private MicrofacetBsdf *)sc;
+        if (bsdf->fresnel_type == MicrofacetFresnel::NONE && bsdf->fresnel) {
+          const ccl_private NativeDielectric *dielectric =
+              (const ccl_private NativeDielectric *)bsdf->fresnel;
+          return integrate_surface_native_dielectric(kg, state, sd, bsdf, dielectric);
+        }
+      }
+    }
+    if (paired) {
+      /* A discarded transmission closure is a zero contribution, never a
+       * request to sample the authored mirror or diffuse lobe again. */
+      return LABEL_NONE;
+    }
+  }
+
+  ccl_attr_maybe_unused bool excluded_diffuse = false;
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_PROJECTED_MIRRORS) &&
+      kernel_data.integrator.max_diffuse_bounce == 1 && sd->num_closure > 1)
+  {
+    /* The device counter includes the direct hit. With only that hit enabled,
+     * diffuse contributes to the earlier direct-light pass. Remove it from
+     * both continuation selection and the combined BSDF evaluation and PDF. */
+    for (int i = 0; i < sd->num_closure; i++) {
+      const ccl_private ShaderClosure *sc = &sd->closure[i];
+      if (sc->type != CLOSURE_BSDF_MICROFACET_GGX_ID) {
+        continue;
+      }
+      const ccl_private MicrofacetBsdf *bsdf = (const ccl_private MicrofacetBsdf *)sc;
+      const ccl_private NativeMirrorImportance *mirror = bsdf->fresnel_type == MicrofacetFresnel::NONE ?
+          (const ccl_private NativeMirrorImportance *)bsdf->fresnel : nullptr;
+      if (mirror && mirror->one_minus_cos_angle == NATIVE_PROJECTED_MIRROR_AXIS_ONLY) {
+        for (int j = 0; j < sd->num_closure; j++) {
+          ccl_private ShaderClosure *diffuse = &sd->closure[j];
+          if (CLOSURE_IS_BSDF_DIFFUSE(diffuse->type)) {
+            diffuse->type = CLOSURE_NONE_ID;
+            diffuse->sample_weight = 0.0f;
+            excluded_diffuse = true;
+          }
+        }
+        break;
+      }
+    }
   }
 
   float3 rand_bsdf = path_state_rng_3D(kg, rng_state, PRNG_SURFACE_BSDF);
@@ -686,7 +999,8 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
   float bsdf_avg_roughness_squared = 0.0f;
 
 #if defined(__PATH_GUIDING__) && PATH_GUIDING_LEVEL >= 4
-  if (kernel_data.integrator.use_surface_guiding &&
+  /* Guiding was prepared using the original closure mixture. */
+  if (!excluded_diffuse && kernel_data.integrator.use_surface_guiding &&
       (kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING))
   {
     label = surface_shader_bsdf_guided_sample_closure(kg,
@@ -731,7 +1045,82 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
     unguided_bsdf_pdf = bsdf_pdf;
   }
 
+  float native_reflected_importance = -1.0f;
+  bool cone_reflection = false;
+  bool projected_mirror = false;
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE) &&
+      (label & (LABEL_REFLECT | LABEL_SINGULAR)) == (LABEL_REFLECT | LABEL_SINGULAR) &&
+      sc->type == CLOSURE_BSDF_MICROFACET_GGX_ID)
+  {
+    const ccl_private MicrofacetBsdf *bsdf = (const ccl_private MicrofacetBsdf *)sc;
+    const float importance = INTEGRATOR_STATE(state, path, native_ray_importance);
+    const ccl_private NativeMirrorImportance *mirror = bsdf->fresnel_type == MicrofacetFresnel::NONE ?
+        (const ccl_private NativeMirrorImportance *)bsdf->fresnel : nullptr;
+    projected_mirror = mirror && mirror->one_minus_cos_angle == NATIVE_PROJECTED_MIRROR_AXIS_ONLY;
+    if (projected_mirror) {
+      bsdf_wo = mirror->cone_axis;
+    }
+    else if (mirror && mirror->one_minus_cos_angle > 0.0f && mirror->one_minus_cos_angle <= 1.0f &&
+        INTEGRATOR_STATE(state, path, native_cone_bounce) < 4)
+    {
+      /* Blur the outgoing mirror ray, retaining its weight and singular MIS treatment.
+       * Normalize over the portion of the cone above the geometric horizon. */
+      float2 uv = make_float2(rand_bsdf.x, rand_bsdf.y);
+      uint rng = integrator_state_lcg_init(state, 0xadf63a91u);
+      for (int attempt = 0; attempt < 64; ++attempt) {
+        float cos_theta, pdf;
+        const float3 candidate = sample_uniform_cone(
+            mirror->cone_axis, mirror->one_minus_cos_angle, uv, &cos_theta, &pdf);
+        if (dot(candidate, sd->Ng) > 0.0f) {
+          bsdf_wo = candidate;
+          cone_reflection = true;
+          break;
+        }
+        uv.x = lcg_step_float(&rng);
+        uv.y = lcg_step_float(&rng);
+      }
+      if (!cone_reflection) {
+        return LABEL_NONE;
+      }
+      INTEGRATOR_STATE_WRITE(state, path, native_cone_bounce) =
+          INTEGRATOR_STATE(state, path, native_cone_bounce) + 1;
+    }
+    else if (mirror && mirror->one_minus_cos_angle > 0.0f && mirror->one_minus_cos_angle <= 1.0f) {
+      /* The sharp continuation retains the authored axis, even below the horizon. */
+      bsdf_wo = mirror->cone_axis;
+    }
+    if (importance >= 0.0f && mirror && mirror->reflectivity >= 0.0f && mirror->threshold >= 0.0f) {
+      const int depth = INTEGRATOR_STATE(state, path, glossy_bounce);
+      native_reflected_importance = importance * mirror->reflectivity * 0.95f;
+      if (native_reflected_importance < mirror->threshold ||
+          (mirror->depth_limit >= 0 && depth >= mirror->depth_limit) ||
+          !native_reflectivity_above_cutoff(spectrum_to_rgb(sc->weight), mirror->threshold, depth))
+      {
+        return LABEL_NONE;
+      }
+    }
+  }
+
+  const bool secondary_receiver = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER) &&
+                                  kernel_data.integrator.native_receiver_diffuse_tangent > 0.0f;
+  const float projected_mirror_min = projected_mirror ?
+                                         kernel_data.integrator.native_texture_cone_min_distance :
+                                         0.0f;
   if (label & LABEL_TRANSPARENT) {
+    if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE) {
+      const ccl_private TransparentBsdf *bsdf = (const ccl_private TransparentBsdf *)sc;
+      const float importance = INTEGRATOR_STATE(state, path, native_ray_importance);
+      if (importance >= 0.0f && bsdf->native_importance_threshold >= 0.0f) {
+        const float next_importance = importance * bsdf->native_transparency * 0.95f;
+        if (!native_at_limit && next_importance < bsdf->native_importance_threshold) {
+          return LABEL_NONE;
+        }
+        INTEGRATOR_STATE_WRITE(state, path, native_ray_importance) = next_importance;
+      }
+      else {
+        INTEGRATOR_STATE_WRITE(state, path, native_ray_importance) = -1.0f;
+      }
+    }
     if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_FILM) &&
         (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_TRANSPARENT_BACKGROUND))
     {
@@ -760,9 +1149,13 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
   else {
     /* Setup ray with changed origin and direction. */
     const float3 D = normalize(bsdf_wo);
-    INTEGRATOR_STATE_WRITE(state, ray, P) = integrate_surface_ray_offset(kg, sd, sd->P, D);
+    /* A positive authored minimum protects the exact hit origin against self-intersection.
+     * Keep the numerical offset for callers that supply no minimum. */
+    INTEGRATOR_STATE_WRITE(state, ray, P) = projected_mirror_min > 0.0f ?
+                                               sd->P :
+                                               integrate_surface_ray_offset(kg, sd, sd->P, D);
     INTEGRATOR_STATE_WRITE(state, ray, D) = D;
-    INTEGRATOR_STATE_WRITE(state, ray, tmin) = 0.0f;
+    INTEGRATOR_STATE_WRITE(state, ray, tmin) = projected_mirror_min;
     INTEGRATOR_STATE_WRITE(state, ray, tmax) = FLT_MAX;
 #ifdef __RAY_DIFFERENTIALS__
     INTEGRATOR_STATE_WRITE(state, ray, dP) = differential_make_compact(sd->dP);
@@ -802,7 +1195,7 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
         /* Diffuse scattering starts a new illumination choice at this receiver. */
         INTEGRATOR_STATE_WRITE(state, path, glossy_path_light_set) = -1;
       }
-      else if ((label & LABEL_GLOSSY) && !(label & LABEL_SINGULAR)) {
+      else if (cone_reflection || ((label & LABEL_GLOSSY) && !(label & LABEL_SINGULAR))) {
         const int set = kernel_data_fetch(objects, sd->object).glossy_path_light_set;
         if (set >= 0) {
           INTEGRATOR_STATE_WRITE(state, path, glossy_path_light_set) = set;
@@ -812,7 +1205,40 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
 #endif
   }
 
-  path_state_next(kg, state, label, sd->runtime_flag, native_surface_budget);
+  /* Reflection and sharp refraction start a new segment. Advance the spot only once,
+   * then widen the outgoing cone for diffuse scattering. Other direction changes
+   * retain the invalid sentinel installed by path_state_next. */
+  float3 receiver_cone = make_float3(0.0f, -1.0f, 0.0f);
+  if (projected_mirror ||
+      (secondary_receiver && !(label & (LABEL_TRANSPARENT | LABEL_RAY_PORTAL)) &&
+       ((label & LABEL_REFLECT) ||
+        (label & (LABEL_TRANSMIT | LABEL_SINGULAR)) == (LABEL_TRANSMIT | LABEL_SINGULAR))))
+  {
+    receiver_cone = INTEGRATOR_STATE(state, path, native_texture_cone);
+    if (receiver_cone.y >= 0.0f) {
+      /* A secondary caustics lookup inherits the full reflected diameter
+       * (SfRayTracer::Reflectance). Keep the standalone projected texture radius. */
+      const bool caustics = kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS;
+      const float spread = projected_mirror && !caustics ? 1.0f : 2.0f;
+      receiver_cone.x += spread * receiver_cone.y * max(0.0f, sd->ray_length - receiver_cone.z);
+      /* Native offsets the origin by half the minimum on both paths. */
+      const float cone_start = 0.5f * kernel_data.integrator.native_texture_cone_min_distance;
+      receiver_cone.z = cone_start -
+                        dot(INTEGRATOR_STATE(state, ray, P) - sd->P,
+                            INTEGRATOR_STATE(state, ray, D));
+      if (label & LABEL_DIFFUSE) {
+        const float tangent = kernel_data.integrator.native_receiver_diffuse_tangent;
+        receiver_cone.y = max(receiver_cone.y, tangent);
+        if (tangent <= 1.0f) {
+          receiver_cone.y = min(1.0f, receiver_cone.y);
+        }
+      }
+    }
+  }
+  path_state_next(kg, state, label, sd->runtime_flag, native_surface_budget, native_reflected_importance);
+  if (receiver_cone.y >= 0.0f) {
+    INTEGRATOR_STATE_WRITE(state, path, native_texture_cone) = receiver_cone;
+  }
 
   guiding_record_surface_bounce(kg,
                                 state,
@@ -1046,7 +1472,10 @@ ccl_device_inline void integrate_surface_native_raydiosity_parent(
   film_overwrite_pass_float(pixel + geometry + 3, sd->time);
   film_overwrite_pass_float3(
       pixel + throughput, spectrum_to_rgb(INTEGRATOR_STATE(state, path, throughput)));
-  film_overwrite_pass_float(pixel + throughput + 3, 0.0f);
+  film_overwrite_pass_float(pixel + throughput + 3,
+                            (sd->runtime_flag & SR_NATIVE_GATHER_SELECTOR) ?
+                                sd->native_gather_selector :
+                                0.0f);
   film_overwrite_pass_float(pixel + position + 3, float(sd->object) + 1.0f);
 }
 
@@ -1241,7 +1670,7 @@ ccl_device int integrate_surface(KernelGlobals kg,
       }
     }
     continue_path_label = integrate_surface_bsdf_bssrdf_bounce(
-        kg, state, &sd, &rng_state, native_surface_budget);
+        kg, state, &sd, &rng_state, native_surface_budget, native_at_limit);
     if (native_at_limit && (continue_path_label & LABEL_TRANSPARENT)) {
       /* Apply this surface's tint and scalar, then sample the environment directly. */
       continue_path_label = LABEL_NATIVE_BACKGROUND_FALLBACK;

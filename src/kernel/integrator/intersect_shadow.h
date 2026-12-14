@@ -41,7 +41,18 @@ ccl_device bool integrate_intersect_shadow_opaque(KernelGlobals kg,
                                          PATH_RAY_VISIBILITY_SHADOW_OPAQUE) |
                                      PATH_RAY_VISIBILITY_SHADOW_OPAQUE;
 
-  const bool opaque_hit = scene_intersect_shadow(kg, ray, visibility & opaque_mask);
+  bool opaque_hit;
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_MINIMUM) &&
+      INTEGRATOR_STATE(state, shadow_path, native_cap_near).y > 0.0f)
+  {
+    Intersection isect ccl_optional_struct_init;
+    opaque_hit = scene_intersect_with_cap_minimum(
+        kg, ray, visibility & opaque_mask, &isect,
+        INTEGRATOR_STATE(state, shadow_path, native_cap_near));
+  }
+  else {
+    opaque_hit = scene_intersect_shadow(kg, ray, visibility & opaque_mask);
+  }
 
   /* Only record the number of hits if nothing was hit, so that the shadow shading kernel does not
    * consider any intersections. There is no need to write anything to the state if the hit is
@@ -117,6 +128,44 @@ ccl_device bool integrate_intersect_shadow_transparent(KernelGlobals kg,
                                                        const ccl_private Ray *ray,
                                                        const uint visibility)
 {
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS) &&
+      (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) &&
+      INTEGRATOR_STATE(state, shadow_path, native_shadow_through_threshold) >= 0.0f)
+  {
+    /* A native mapped shadow advances past a short interval after each blocker.
+     * An all-hit occlusion query could terminate on an opaque surface in that interval
+     * before the nearer transmissive surface is even visited. Find the nearest first. */
+    INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 0;
+    if (ray->tmin >= ray->tmax) {
+      return false;
+    }
+    /* Filter noncasters during traversal. Advancing past a noncaster after
+     * an all-object query would also discard coincident casting surfaces. */
+    Intersection hit ccl_optional_struct_init;
+    const float2 cap_near = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_MINIMUM) ?
+                                INTEGRATOR_STATE(state, shadow_path, native_cap_near) :
+                                zero_float2();
+#  ifdef __NATIVE_METAL_ROBUST_BVH__
+    hit.prim = PRIM_NONE;
+    scene_intersect_with_cap_minimum(kg, ray, visibility, &hit, cap_near);
+    if (hit.prim == PRIM_NONE) {
+      return false;
+    }
+#  else
+    if (!scene_intersect_with_cap_minimum(kg, ray, visibility, &hit, cap_near)) {
+      return false;
+    }
+#  endif
+    if (integrate_shadow_max_transparent_hits(kg, state) <= 0 ||
+        !(intersection_get_shader_flags(kg, hit.prim, hit.type) & SD_HAS_TRANSPARENT_SHADOW))
+    {
+      return true;
+    }
+    integrator_state_write_shadow_isect(state, &hit, 0);
+    INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 1;
+    return false;
+  }
+
   /* Limit the number hits to the max transparent bounces allowed and the size that we
    * have available in the integrator state. */
   const uint max_transparent_hits = integrate_shadow_max_transparent_hits(kg, state);

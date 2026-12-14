@@ -13,7 +13,9 @@
 
 #include "device/device.h"
 #include "scene/camera.h"
+#include "scene/hair.h"
 #include "scene/integrator.h"
+#include "scene/mesh.h"
 #include "scene/object.h"
 #include "scene/scene.h"
 #include "session/buffers.h"
@@ -411,6 +413,60 @@ static bool scene_init()
     field_input_straight = xml_read_file(
         options.scene, options.filepath.c_str(), !options.field_input_filepath.empty());
   }
+  if (options.scene->integrator->get_use_native_mapped_mirror()) {
+    const int period = options.scene->integrator->get_native_dielectric_transmission_limit() + 2;
+    if (!options.samples_specified || options.session_params.samples <= 0 ||
+        options.session_params.samples % period != 0)
+    {
+      throw std::invalid_argument("Native mapped mirror requires complete sample cycles.");
+    }
+  }
+  bool has_native_discs = false;
+  bool has_native_caps = false;
+  bool has_native_planes = false;
+  bool has_native_strands = false;
+  for (const Object *object : options.scene->objects) {
+    const Geometry *geometry = object->get_geometry();
+    has_native_planes |= object->is_native_plane;
+    has_native_caps |= bool(object->native_cap);
+    has_native_strands |= geometry->is_hair() &&
+                          static_cast<const Hair *>(geometry)->native_strand_bound_scale > 0.0f;
+    if (object->native_disc) {
+      if (!geometry->is_mesh() || object->is_native_plane ||
+          static_cast<const Mesh *>(geometry)->num_triangles() == 0 ||
+          object->get_native_fog_density() >= 0.0f)
+      {
+        throw std::invalid_argument("Native disc requires a nonempty surface mesh.");
+      }
+      if (object->native_disc->inner_radius_squared >= 0.0f &&
+          (!object->get_motion().empty() || geometry->has_motion_blur()))
+      {
+        throw std::invalid_argument("Native disc rim requires a static surface mesh.");
+      }
+      has_native_discs = true;
+    }
+  }
+  options.session_params.ordered_sample_updates = has_native_discs || has_native_planes ||
+                                                  has_native_strands;
+  if (has_native_discs || has_native_strands || has_native_caps) {
+    const DeviceInfo &device = options.session_params.device;
+    if (device.type == DEVICE_CPU) {
+      options.scene->params.bvh_layout = BVH_LAYOUT_BVH2;
+    }
+    else if (device.type != DEVICE_METAL || !device.native_metal_robust_bvh) {
+      if (has_native_caps) {
+        throw std::invalid_argument(
+            "Native cap ray minimum requires CPU or --native-metal-robust-bvh.");
+      }
+      throw std::invalid_argument(has_native_strands ?
+                                      "Native strands require CPU or --native-metal-robust-bvh." :
+                                      "Native disc ray minimum requires CPU or --native-metal-robust-bvh.");
+    }
+  }
+  if (has_native_strands) {
+    /* Spatial splitting estimates curve bounds from the center line. */
+    options.scene->params.use_bvh_spatial_split = false;
+  }
   if (options.scene->integrator->get_use_reflection_visibility_history() ||
       options.scene->integrator->get_use_transmission_visibility_history())
   {
@@ -444,6 +500,16 @@ static bool scene_init()
   else {
     options.width = options.scene->camera->get_full_width();
     options.height = options.scene->camera->get_full_height();
+  }
+
+  if (!options.scene->native_cap_owners.empty()) {
+    const float2 raster = options.scene->camera->get_native_pinhole_raster_size();
+    if (!options.session_params.background || raster.x != float(options.width) ||
+        raster.y != float(options.height) || !options.camera_raster_offsets_filepath.empty())
+    {
+      throw std::invalid_argument(
+          "Native cap owners require unchanged raster dimensions in a background render.");
+    }
   }
 
   if (!options.camera_mask_filepath.empty()) {
@@ -906,11 +972,20 @@ static void options_parse(const int argc, const char **argv)
     printf("Projection: fisheye_orthographic\n");
     printf("Projection: cubic_atlas\n");
     printf("Geometry: native_plane\n");
+    printf("Geometry: native_disc_ray_min\n");
+    printf("Object: native_disc_rim\n");
+    printf("Object: native_cap_inverse\n");
+    printf("Object: native_cap_plane\n");
+    printf("Object: native_cap_owners\n");
+    printf("Geometry: native_strands\n");
+    printf("Geometry: sphere\n");
     printf("Shader node: native_plane_uv\n");
     printf("Projection: central_cylindrical_clip_v\n");
     printf("Projection: central_cylindrical_clip_v_alpha\n");
     printf("Shader: native_direct_specular\n");
     printf("Shader: native_mapped_direct_specular\n");
+    printf("Shader: native_mapped_direct_specular_tint\n");
+    printf("Shader: native_specular_anisotropy\n");
     printf("XML: reflection_visibility_history_v2\n");
     printf("XML: transmission_visibility_history\n");
     printf("Camera: native_pinhole_projection\n");
@@ -919,6 +994,19 @@ static void options_parse(const int argc, const char **argv)
     printf("Shader node: native_texture_footprint\n");
     printf("Shader node: native_plane_texture_footprint\n");
     printf("Shader node: native_light_receiver\n");
+    printf("Shader node: native_disk_light_receiver\n");
+    printf("Integrator: native_receiver_diffuse_tangent\n");
+    printf("Integrator: native_receiver_cone_diameter\n");
+    printf("Integrator: native_mapped_mirror\n");
+    printf("Integrator: native_opaque_mirror_caustics\n");
+    printf("Integrator: native_projected_mirrors\n");
+    printf("Integrator: native_projected_dielectrics\n");
+    printf("Integrator: native_caustics_shadows\n");
+    printf("Integrator: native_caustics_transmission_minimum\n");
+    printf("Integrator: native_mapped_dielectric_lighting_threshold\n");
+    printf("Integrator: native_mapped_dielectric_opacity_threshold\n");
+    printf("XML: native_soft_sun_radius\n");
+    printf("XML: native_soft_sun_samples\n");
     printf("Output: depth_exr\n");
     printf("Output: cycles_field_input_v2\n");
     printf("Input: camera_mask\n");
@@ -927,6 +1015,7 @@ static void options_parse(const int argc, const char **argv)
       printf("Device: native_metal_robust_bvh\n");
     }
     printf("XML: light_visibility\n");
+    printf("XML: native_receive_shadows\n");
     printf("XML: native_bump_tangents\n");
     if (ssname == "svm") {
       printf("Shader node: scanline_uv\n");
@@ -946,6 +1035,7 @@ static void options_parse(const int argc, const char **argv)
       printf("Input: native_raydiosity_probe_batch\n");
       printf("Input: native_raydiosity_children\n");
       printf("Output: native_raydiosity_parent_records\n");
+      printf("Shader: native_gather_selector\n");
       printf("XML: native_fog_shadow_buffer\n");
       printf("XML: native_fog_surface_stack\n");
       printf("XML: native_fog_transparent_film\n");
@@ -957,16 +1047,23 @@ static void options_parse(const int argc, const char **argv)
       printf("Integrator: native_fog_disable_indirect\n");
       printf("Integrator: native_balanced_suns\n");
       printf("Integrator: native_balanced_suns_arbitrary_count\n");
+      printf("Integrator: native_balanced_spots\n");
       printf("XML: native_haze\n");
       printf("XML: native_global_volume\n");
       printf("XML: native_global_mist\n");
+      printf("XML: native_global_mist_ambient\n");
+      printf("XML: native_global_mist_direct\n");
       printf("XML: native_directional_shadow_through_threshold\n");
+      printf("XML: native_shadow_miss_samples\n");
       printf("XML: native_global_shadow_sidedness\n");
       printf("XML: native_mixed_volumes\n");
     printf("XML: native_bounded_mist\n");
     printf("XML: native_bounded_clouds\n");
       printf("Output: cycles_field_input_v3_straight\n");
       printf("Refraction BSDF: allow_same_side_transmission\n");
+      printf("Transparent BSDF: native_ray_importance\n");
+      printf("Glossy BSDF: native_reflection_importance\n");
+      printf("Glossy BSDF: native_reflection_cone\n");
     }
     exit(EXIT_SUCCESS);
   }

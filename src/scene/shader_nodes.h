@@ -220,6 +220,8 @@ class OutputNode : public ShaderNode {
   NODE_SOCKET_API(float3, normal)
   NODE_SOCKET_API(float, native_specular_strength)
   NODE_SOCKET_API(float3, native_specular_normal)
+  NODE_SOCKET_API(float3, native_specular_tint)
+  NODE_SOCKET_API(float, native_gather_selector)
 
   /* Don't allow output node de-duplication. */
   bool equals(const ShaderNode & /*other*/) override
@@ -617,6 +619,11 @@ class TransparentBsdfNode : public BsdfNode {
  public:
   SHADER_NODE_CLASS(TransparentBsdfNode)
 
+  NODE_SOCKET_API(float, native_transparency)
+  NODE_SOCKET_API(float, native_importance_threshold)
+
+  uint64_t get_feature() override;
+
   bool has_surface_transparent() override
   {
     return true;
@@ -699,9 +706,14 @@ class GlossyBsdfNode : public BsdfNode {
   NODE_SOCKET_API(float, roughness)
   NODE_SOCKET_API(float, anisotropy)
   NODE_SOCKET_API(float, rotation)
+  NODE_SOCKET_API(float, native_reflectivity)
+  NODE_SOCKET_API(float, native_importance_threshold)
+  NODE_SOCKET_API(int, native_reflection_limit)
+  NODE_SOCKET_API(float, native_reflection_cone)
   NODE_SOCKET_API(ClosureType, distribution)
 
   void attributes(Shader *shader, AttributeRequestSet *attributes) override;
+  uint64_t get_feature() override;
   bool has_attribute_dependency() override
   {
     return true;
@@ -750,6 +762,9 @@ class RefractionBsdfNode : public BsdfNode {
   NODE_SOCKET_API(float, roughness)
   NODE_SOCKET_API(float, IOR)
   NODE_SOCKET_API(bool, allow_same_side_transmission)
+  NODE_SOCKET_API(int, native_dielectric_medium)
+  NODE_SOCKET_API(float, native_dielectric_transparency)
+  NODE_SOCKET_API(float, native_dielectric_threshold)
   NODE_SOCKET_API(ClosureType, distribution)
 };
 

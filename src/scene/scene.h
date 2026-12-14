@@ -172,6 +172,13 @@ class Scene : public NodeOwner {
   };
   vector<NativeGlobalVolume> native_global_volumes;
 
+  struct NativeCapOwner {
+    int pixel;
+    const Object *winner;
+    const Object *loser;
+  };
+  vector<NativeCapOwner> native_cap_owners;
+
   struct NativeFogLight {
     float3 position;
     float3 color;

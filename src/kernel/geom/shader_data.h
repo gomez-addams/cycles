@@ -10,6 +10,7 @@
 
 #include "kernel/globals.h"
 
+#include "kernel/geom/curve.h"
 #include "kernel/geom/curve_intersect.h"
 #include "kernel/geom/motion_triangle_shader.h"
 #include "kernel/geom/object.h"
@@ -105,6 +106,19 @@ ccl_device_inline
     else if (sd->type == PRIMITIVE_TRIANGLE) {
       /* static triangle */
       triangle_shader_setup(kg, sd);
+      if (sd->object_flag & SD_OBJECT_NATIVE_DISC_RIM) {
+        /* The proxy supplies attributes. Keep shader positions and secondary
+         * ray launches on the analytic plane used for depth and visibility. */
+        sd->P = ray->P + ray->D * isect->t;
+        const int index = object_native_disc_index(kg, sd->object);
+        kernel_assert(index >= 0);
+        const float3 axis = float3(kernel_data_fetch(native_discs, index).inverse_z);
+        const float scale = reduce_max(fabs(axis));
+        /* Component division avoids overflowing a reciprocal for tiny axes. */
+        const float3 normal = normalize(axis / make_float3(scale, scale, scale));
+        sd->Ng = dot(normal, sd->Ng) < 0.0f ? -normal : normal;
+        sd->N = sd->Ng;
+      }
     }
     else {
       kernel_assert(sd->type == PRIMITIVE_MOTION_TRIANGLE);
@@ -133,7 +147,11 @@ ccl_device_inline
     sd->Ng = -sd->Ng;
     sd->N = -sd->N;
 #ifdef __DPDU__
-    if (sd->type != PRIMITIVE_NATIVE_PLANE) {
+    if (sd->type != PRIMITIVE_NATIVE_PLANE
+#  ifdef __HAIR__
+        && native_strand_uv_index(kg, sd) == NATIVE_STRAND_ORDINARY_CURVE
+#  endif
+    ) {
       sd->dPdu = -sd->dPdu;
       sd->dPdv = -sd->dPdv;
     }

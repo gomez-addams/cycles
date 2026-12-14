@@ -48,8 +48,10 @@ ccl_device_inline int svm_node_closure_bsdf_skip(int offset, const uint type)
     case CLOSURE_BSDF_SHEEN_ID:
     case CLOSURE_BSDF_ASHIKHMIN_VELVET_ID:
     case CLOSURE_BSDF_TRANSLUCENT_ID:
-    case CLOSURE_BSDF_TRANSPARENT_ID:
       offset += sizeof(SVMNodeSimpleBsdfData) / sizeof(uint);
+      break;
+    case CLOSURE_BSDF_TRANSPARENT_ID:
+      offset += sizeof(SVMNodeTransparentBsdfData) / sizeof(uint);
       break;
     case CLOSURE_BSDF_RAY_PORTAL_ID:
       offset += sizeof(SVMNodeRayPortalBsdfData) / sizeof(uint);
@@ -486,9 +488,14 @@ ccl_device
       break;
     }
     case CLOSURE_BSDF_TRANSPARENT_ID: {
-      svm_node_get<SVMNodeSimpleBsdfData>(kg, &offset);
+      const ccl_global SVMNodeTransparentBsdfData &data =
+          svm_node_get<SVMNodeTransparentBsdfData>(kg, &offset);
       const Spectrum weight = closure_weight * mix_weight;
-      bsdf_transparent_setup(sd, weight, path_flag);
+      bsdf_transparent_setup(sd,
+                             weight,
+                             path_flag,
+                             stack_load(stack, data.native_transparency),
+                             stack_load(stack, data.native_importance_threshold));
       break;
     }
     case CLOSURE_BSDF_PHYSICAL_CONDUCTOR:
@@ -610,15 +617,28 @@ ccl_device
       float3 N = stack_load_float3_default(stack, bsdf_data.normal_offset, sd->N);
       N = safe_normalize_fallback(N, sd->N);
 
+      const float roughness = sqr(saturatef(stack_load(stack, bsdf_data.roughness)));
+      const bool native_mirror = type == CLOSURE_BSDF_MICROFACET_GGX_ID && roughness == 0.0f &&
+                                 (kernel_data.kernel_features &
+                                  KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE);
+      const float reflectivity = native_mirror ? stack_load(stack, bsdf_data.native_reflectivity) :
+                                                -1.0f;
+      const float threshold = native_mirror ? stack_load(stack, bsdf_data.native_importance_threshold) :
+                                             -1.0f;
+      const float cone = bsdf_data.native_reflection_cone;
+      const bool projected_mirror = native_mirror &&
+                                    (kernel_data.kernel_features &
+                                     KERNEL_FEATURE_NATIVE_PROJECTED_MIRRORS) &&
+                                    (sd->type & PRIMITIVE_TRIANGLE) && cone == 0.0f &&
+                                    reflectivity >= 0.0f && threshold >= 0.0f;
       const Spectrum weight = closure_weight * mix_weight;
+      /* The tagged mirror checks the weighted RGB against the native surface threshold. */
       ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)bsdf_alloc(
-          sd, sizeof(MicrofacetBsdf), weight);
+          sd, sizeof(MicrofacetBsdf), weight, projected_mirror);
 
       if (!bsdf) {
         break;
       }
-
-      const float roughness = sqr(saturatef(stack_load(stack, bsdf_data.roughness)));
 
       bsdf->N = maybe_ensure_valid_specular_reflection(sd, N);
       bsdf->ior = 1.0f;
@@ -663,6 +683,29 @@ ccl_device
           const Spectrum color = max(rgb_to_spectrum(stack_load(stack, bsdf_data.color)), black);
           bsdf_microfacet_setup_fresnel_constant(kg, bsdf, sd->wi, color);
         }
+        else if (native_mirror) {
+          if ((reflectivity >= 0.0f && threshold >= 0.0f) || (cone > 0.0f && cone <= 1.0f)) {
+            ccl_private NativeMirrorImportance *mirror = (ccl_private NativeMirrorImportance *)
+                closure_alloc_extra(sd, sizeof(NativeMirrorImportance));
+            if (mirror != nullptr) {
+              mirror->reflectivity = reflectivity;
+              mirror->threshold = threshold;
+              mirror->depth_limit = bsdf_data.native_reflection_limit;
+              mirror->one_minus_cos_angle = projected_mirror ? NATIVE_PROJECTED_MIRROR_AXIS_ONLY :
+                                                               max(cone, 0.0f);
+              if (projected_mirror || cone > 0.0f) {
+                /* Clip individual samples, not the axis defined by the shading normal. */
+                mirror->cone_axis = 2.0f * dot(N, sd->wi) * N - sd->wi;
+                if (dot(mirror->cone_axis, sd->Ng) <= 0.0f ||
+                    (projected_mirror && dot(N, sd->wi) <= 0.0f))
+                {
+                  bsdf->N = sd->Ng;
+                }
+              }
+              bsdf->fresnel = mirror;
+            }
+          }
+        }
       }
 
       break;
@@ -682,14 +725,32 @@ ccl_device
       float3 N = stack_load_float3_default(stack, bsdf_data.normal_offset, sd->N);
       N = safe_normalize_fallback(N, sd->N);
 
+      const float roughness = sqr(stack_load(stack, bsdf_data.roughness));
+      const bool native_dielectric = type == CLOSURE_BSDF_MICROFACET_GGX_REFRACTION_ID &&
+                                     roughness == 0.0f &&
+                                     (sd->type & PRIMITIVE_TRIANGLE) &&
+                                     (kernel_data.kernel_features &
+                                      KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS) &&
+                                     bsdf_data.native_dielectric_medium > 0 &&
+                                     bsdf_data.native_dielectric_medium <= 3;
+      /* Native shadow reception depends on sampled opacity even if the tinted
+       * transmission has zero weight and bsdf_alloc discards the closure. */
+      const float receive_threshold = kernel_data.integrator.native_dielectric_rgb_cutoff.w;
+      if (native_dielectric && receive_threshold >= 0.0f) {
+        const float transparency = saturatef(stack_load(stack, bsdf_data.native_dielectric_transparency));
+        if (1.0f - transparency <= receive_threshold) {
+          sd->object_flag |= SD_OBJECT_NO_RECEIVE_SHADOWS;
+        }
+      }
+
       const Spectrum weight = closure_weight * mix_weight;
       ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)bsdf_alloc(
           sd, sizeof(MicrofacetBsdf), weight);
 
       if (bsdf) {
-        const float roughness = sqr(stack_load(stack, bsdf_data.roughness));
-        const bool allow_same_side_transmission = bsdf_data.allow_same_side_transmission &&
-                                                  alpha_is_almost_specular(roughness, roughness);
+        const bool allow_same_side_transmission =
+            native_dielectric || (bsdf_data.allow_same_side_transmission &&
+                                  alpha_is_almost_specular(roughness, roughness));
         bsdf->N = allow_same_side_transmission ? N : maybe_ensure_valid_specular_reflection(sd, N);
         bsdf->T = zero_float3();
 
@@ -708,6 +769,17 @@ ccl_device
         else {
           sd->runtime_flag |= bsdf_microfacet_ggx_refraction_setup(
               bsdf, allow_same_side_transmission);
+          if (native_dielectric) {
+            ccl_private NativeDielectric *dielectric = (ccl_private NativeDielectric *)
+                closure_alloc_extra(sd, sizeof(NativeDielectric));
+            if (dielectric != nullptr) {
+              dielectric->medium = bsdf_data.native_dielectric_medium;
+              dielectric->transparency = saturatef(
+                  stack_load(stack, bsdf_data.native_dielectric_transparency));
+              dielectric->threshold = bsdf_data.native_dielectric_threshold;
+              bsdf->fresnel = dielectric;
+            }
+          }
         }
       }
 

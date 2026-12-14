@@ -12,6 +12,25 @@
 
 CCL_NAMESPACE_BEGIN
 
+ccl_device_inline bool native_projected_sun_shadows(KernelGlobals kg)
+{
+  const uint64_t features = kernel_data.kernel_features;
+  return (features & (KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS |
+                      KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS)) &&
+         (features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) &&
+         !(features & (KERNEL_FEATURE_VOLUME | KERNEL_FEATURE_NATIVE_FOG |
+                       KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME));
+}
+
+ccl_device_inline bool native_projected_soft_sun(KernelGlobals kg,
+                                                  const ccl_global KernelLight &light)
+{
+  return (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS) &&
+         native_projected_sun_shadows(kg) && light.sun.has_native_shadow_origin &&
+         light.sun.native_shadow_through_threshold >= 0.0f && light.sun.angle > 0.0f &&
+         light.sun.native_shadow_miss_samples <= -2 && light.sun.native_shadow_radius > 0.0f;
+}
+
 ccl_device_inline float2 sun_light_uv(KernelGlobals kg,
                                       const ccl_global KernelLight *klight,
                                       const float3 D)

@@ -52,14 +52,22 @@ ccl_device ccl_private void *closure_alloc_extra(ccl_private ShaderData *sd, con
   return (ccl_private void *)(sd->closure + sd->num_closure + sd->num_closure_left);
 }
 
-ccl_device_inline float closure_sample_weight(const int runtime_flag, ccl_private Spectrum &weight)
+ccl_device_inline float closure_sample_weight(const int runtime_flag,
+                                              ccl_private Spectrum &weight,
+                                              const bool keep_small_weights = false)
 {
+  if (keep_small_weights && !isfinite_safe(weight)) {
+    return 0.0f;
+  }
   kernel_assert(isfinite_safe(weight));
 
   /* No negative weights allowed. */
   weight = max(weight, zero_float3());
 
   const float sample_weight = fabsf(average(weight));
+  if (keep_small_weights) {
+    return isfinite_safe(sample_weight) ? sample_weight : 0.0f;
+  }
 
   /* Do not perform weight cutoff for volume shaders, because large volume with low density could
    * still contribute significantly to the scene. It should be up to the volume shader to decide
@@ -75,9 +83,10 @@ ccl_device_inline float closure_sample_weight(const int runtime_flag, ccl_privat
 
 ccl_device_inline ccl_private ShaderClosure *bsdf_alloc(ccl_private ShaderData *sd,
                                                         const int size,
-                                                        Spectrum weight)
+                                                        Spectrum weight,
+                                                        const bool keep_small_weights = false)
 {
-  const float sample_weight = closure_sample_weight(sd->runtime_flag, weight);
+  const float sample_weight = closure_sample_weight(sd->runtime_flag, weight, keep_small_weights);
   if (!(sample_weight > 0.0f)) {
     return nullptr;
   }

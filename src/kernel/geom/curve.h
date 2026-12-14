@@ -21,6 +21,24 @@ CCL_NAMESPACE_BEGIN
 
 #ifdef __HAIR__
 
+ccl_device_inline int native_strand_uv_index(KernelGlobals kg,
+                                             const ccl_private ShaderData *sd)
+{
+  if (!(sd->type & PRIMITIVE_CURVE)) {
+    return NATIVE_STRAND_ORDINARY_CURVE;
+  }
+  return kernel_data_fetch(curves, sd->prim).native_strand_uv;
+}
+
+ccl_device_inline float2 curve_native_uv(KernelGlobals kg,
+                                        const ccl_private ShaderData *sd,
+                                        const int index)
+{
+  const float4 placement = kernel_data_fetch(native_strand_uv, index).center_radius;
+  return make_float2(placement.x + sd->v * placement.z,
+                     placement.y + sqrtf(max(0.0f, 1.0f - sqr(sd->v))) * placement.w);
+}
+
 /* Partial derivative of f w.r.t. x, namely ∂f/∂x
  * f is a function of u (along the curve)
  *       f(u) = f0 * (1 - u) + f1 * u,

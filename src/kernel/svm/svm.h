@@ -344,10 +344,25 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
         {
           const float strength = stack_load(stack, node.strength);
           const float3 normal = stack_load(stack, node.normal);
+          const float3 tint = stack_load(stack, node.tint);
           sd->native_specular_inputs = make_float4(
               isfinite_safe(normal) ? safe_normalize(normal) : zero_float3(),
               isfinite_safe(strength) ? max(strength, 0.0f) : 0.0f);
+          sd->native_specular_tint = packed_float3(isfinite_safe(tint) ? tint : zero_float3());
           sd->runtime_flag |= SR_NATIVE_SPECULAR_INPUTS;
+        }
+      }
+      break;
+      SVM_CASE(NODE_SET_NATIVE_GATHER_SELECTOR)
+      {
+        const ccl_global auto &node = svm_node_get<SVMInputFloat>(kg, &offset);
+        if (type == SHADER_TYPE_SURFACE &&
+            kernel_data.film.pass_native_parent_throughput != PASS_UNUSED &&
+            (path_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
+            !(path_flag & PATH_RAY_EMISSION))
+        {
+          sd->native_gather_selector = stack_load(stack, node);
+          sd->runtime_flag |= SR_NATIVE_GATHER_SELECTOR;
         }
       }
       break;

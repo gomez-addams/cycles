@@ -14,6 +14,9 @@ KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_light_receiver_normal, K
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_span_start, KERNEL_FEATURE_NATIVE_FOG)
 KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_shadow_through_color, KERNEL_FEATURE_NATIVE_SHADOW_THROUGH)
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_shadow_through_threshold, KERNEL_FEATURE_NATIVE_SHADOW_THROUGH)
+KERNEL_STRUCT_MEMBER(shadow_path, int, native_shadow_miss_samples, KERNEL_FEATURE_NATIVE_SHADOW_THROUGH)
+/* World origin offset and near distance for a native hard shadow. */
+KERNEL_STRUCT_MEMBER(shadow_path, float2, native_cap_near, KERNEL_FEATURE_NATIVE_CAP_MINIMUM)
 /* Self-contained sampled native Fog work item. Retained between shadow candidates. */
 KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, native_fog_sample_status, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, native_fog_buffer_corner, KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER)

@@ -71,12 +71,25 @@ ccl_device_inline void path_state_init_integrator(KernelGlobals kg,
                     kernel_data.integrator.native_texture_cone_tangent,
                     0.0f);
   }
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS) {
+    INTEGRATOR_STATE_WRITE(state, path, native_dielectric_media) = 0u;
+  }
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_MINIMUM) {
+    INTEGRATOR_STATE_WRITE(state, path, native_cap_secondary) = 0;
+  }
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_OWNERS) {
+    INTEGRATOR_STATE_WRITE(state, path, native_cap_owner) = -1;
+  }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) {
     INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = 0.0f;
   }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_FILM) {
     INTEGRATOR_STATE_WRITE(state, path, native_fog_scalar_transmission) = 1.0f;
     INTEGRATOR_STATE_WRITE(state, path, native_film_transmission_weight) = 1.0f;
+  }
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE) {
+    INTEGRATOR_STATE_WRITE(state, path, native_ray_importance) = 1.0f;
+    INTEGRATOR_STATE_WRITE(state, path, native_cone_bounce) = 0;
   }
   if ((kernel_data.kernel_features & KERNEL_FEATURE_NODE_PORTAL)) {
     INTEGRATOR_STATE_WRITE(state, path, portal_bounce) = 0;
@@ -145,7 +158,8 @@ ccl_device_inline void path_state_next(KernelGlobals kg,
                                        IntegratorState state,
                                        const int label,
                                        const int runtime_flag,
-                                       const bool native_surface_budget = false)
+                                       const bool native_surface_budget = false,
+                                       const float native_reflected_importance = -1.0f)
 {
   PathRayVisibility visibility = INTEGRATOR_STATE(state, path, visibility);
   uint32_t flag = INTEGRATOR_STATE(state, path, flag);
@@ -153,6 +167,9 @@ ccl_device_inline void path_state_next(KernelGlobals kg,
   /* Only straight transparency keeps the origin and direction that define an explicit cone. */
   if (!(label & LABEL_TRANSPARENT) || (label & LABEL_RAY_PORTAL)) {
     path_state_reset_native_fog_cone(kg, state);
+    if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE) {
+      INTEGRATOR_STATE_WRITE(state, path, native_ray_importance) = native_reflected_importance;
+    }
     if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
       INTEGRATOR_STATE_WRITE(state, path, native_texture_cone) = make_float3(0.0f, -1.0f, 0.0f);
     }

@@ -113,6 +113,13 @@ ccl_device_forceinline float3 primitive_uv(KernelGlobals kg, const ccl_private S
   if (sd->type == PRIMITIVE_NATIVE_PLANE) {
     return make_float3(sd->u, sd->v, 1.0f);
   }
+#ifdef __HAIR__
+  const int strand = native_strand_uv_index(kg, sd);
+  if (strand >= 0) {
+    const float2 uv = curve_native_uv(kg, sd, strand);
+    return make_float3(uv.x, uv.y, 1.0f);
+  }
+#endif
   const AttributeDescriptor desc = find_attribute(kg, sd, ATTR_STD_UV);
 
   if (!is_attribute_found(desc)) {

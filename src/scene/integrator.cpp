@@ -68,10 +68,28 @@ NODE_DEFINE(Integrator)
   SOCKET_BOOLEAN(use_transmission_visibility_history, "Use Transmission Visibility History", false);
   SOCKET_BOOLEAN(native_fog_disable_indirect, "Native Fog Disable Indirect", false);
   SOCKET_BOOLEAN(native_balanced_suns, "Native Balanced Suns", false);
+  SOCKET_BOOLEAN(native_balanced_spots, "Native Balanced Spots", false);
   SOCKET_FLOAT(native_texture_cone_base, "Native Texture Cone Base", -1.0f);
   SOCKET_FLOAT(native_texture_cone_tangent, "Native Texture Cone Tangent", 0.0f);
   SOCKET_FLOAT(native_texture_cone_min_distance, "Native Texture Cone Min Distance", 0.0f);
   SOCKET_BOOLEAN(use_native_light_receiver, "Use Native Light Receiver", false);
+  SOCKET_BOOLEAN(use_native_mapped_mirror, "Use Native Mapped Mirror", false);
+  SOCKET_BOOLEAN(use_native_projected_mirrors, "Use Native Projected Mirrors", false);
+  SOCKET_BOOLEAN(use_native_projected_dielectrics, "Use Native Projected Dielectrics", false);
+  SOCKET_BOOLEAN(use_native_caustics_shadows, "Use Native Caustics Shadows", false);
+  SOCKET_FLOAT(native_mapped_dielectric_opacity_threshold,
+               "Native Mapped Dielectric Opacity Threshold",
+               -1.0f);
+  SOCKET_FLOAT(native_mapped_dielectric_lighting_threshold,
+               "Native Mapped Dielectric Lighting Threshold",
+               0.0f);
+  SOCKET_VECTOR(native_dielectric_ior, "Native Dielectric IOR", one_float3());
+  SOCKET_FLOAT(native_dielectric_world_ior, "Native Dielectric World IOR", 1.0f);
+  SOCKET_VECTOR(native_dielectric_rgb_cutoff, "Native Dielectric RGB Cutoff",
+                make_float3(0.015f, 0.0097499997f, 0.03f));
+  SOCKET_INT(native_dielectric_transmission_limit, "Native Dielectric Transmission Limit", 0);
+  SOCKET_INT(native_dielectric_reflection_limit, "Native Dielectric Reflection Limit", 0);
+  SOCKET_FLOAT(native_receiver_diffuse_tangent, "Native Receiver Diffuse Tangent", -1.0f);
 
 #ifdef WITH_CYCLES_DEBUG
   static NodeEnum direct_light_sampling_type_enum;
@@ -249,6 +267,20 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
   kintegrator->native_texture_cone_base = native_texture_cone_base;
   kintegrator->native_texture_cone_tangent = native_texture_cone_tangent;
   kintegrator->native_texture_cone_min_distance = native_texture_cone_min_distance;
+  kintegrator->native_receiver_diffuse_tangent = native_receiver_diffuse_tangent;
+  kintegrator->native_mapped_dielectric_lighting_threshold =
+      native_mapped_dielectric_lighting_threshold;
+  kintegrator->native_dielectric_ior = make_float4(native_dielectric_world_ior,
+                                                  native_dielectric_ior.x,
+                                                  native_dielectric_ior.y,
+                                                  native_dielectric_ior.z);
+  kintegrator->native_dielectric_rgb_cutoff = make_float4(native_dielectric_rgb_cutoff.x,
+                                                         native_dielectric_rgb_cutoff.y,
+                                                         native_dielectric_rgb_cutoff.z,
+                                                         native_mapped_dielectric_opacity_threshold);
+  kintegrator->use_native_mapped_mirror = use_native_mapped_mirror;
+  kintegrator->native_dielectric_transmission_limit = native_dielectric_transmission_limit;
+  kintegrator->native_dielectric_reflection_limit = native_dielectric_reflection_limit;
   kintegrator->use_reflection_visibility_history = use_reflection_visibility_history;
   kintegrator->use_transmission_visibility_history = use_transmission_visibility_history;
   dscene->data.native_fog_disable_indirect = native_fog_disable_indirect;

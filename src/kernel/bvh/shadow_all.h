@@ -146,8 +146,23 @@ ccl_device_inline
 
             switch (type & PRIMITIVE_ALL) {
               case PRIMITIVE_TRIANGLE: {
-                hit = triangle_intersect(
-                    kg, &isect, P, dir, tmin, tmax, visibility, prim_object, prim, prim_addr);
+                float3 rim_hit;
+                const float triangle_tmin = intersection_native_disc_tmin(
+                    kg, ray, visibility, prim_object, prim, tmin, tmax, &rim_hit);
+                if (triangle_tmin >= FLT_MAX) {
+                  continue;
+                }
+                hit = triangle_intersect(kg,
+                                         &isect,
+                                         P,
+                                         dir,
+                                         triangle_tmin,
+                                         tmax,
+                                         visibility,
+                                         prim_object,
+                                         prim,
+                                         prim_addr,
+                                         rim_hit);
                 break;
               }
 #if BVH_FEATURE(BVH_MOTION)
@@ -173,6 +188,11 @@ ccl_device_inline
               case PRIMITIVE_MOTION_CURVE_RIBBON:
               case PRIMITIVE_CURVE_THICK_LINEAR:
               case PRIMITIVE_MOTION_CURVE_THICK_LINEAR: {
+                if ((kernel_data_fetch(prim_visibility, prim_addr) & visibility) == 0 &&
+                    kernel_data_fetch(curves, prim).native_strand_uv != NATIVE_STRAND_ORDINARY_CURVE)
+                {
+                  continue;
+                }
                 if ((type & PRIMITIVE_MOTION) && kernel_data.bvh.use_bvh_steps) {
                   const float2 prim_time = kernel_data_fetch(prim_time, prim_addr);
                   if (ray->time < prim_time.x || ray->time > prim_time.y) {

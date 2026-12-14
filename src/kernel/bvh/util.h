@@ -4,9 +4,11 @@
 
 #pragma once
 
+#include "kernel/geom/object.h"
 #include "kernel/globals.h"
 #include "kernel/integrator/state.h"
 #include "kernel/types.h"
+#include "util/math_float2.h"
 #include "util/types_rgbe.h"
 
 CCL_NAMESPACE_BEGIN
@@ -260,6 +262,214 @@ ccl_device_inline bool intersection_skip_self_shadow(const ccl_ray_data RaySelfP
 {
   return ((self.prim == prim) && (self.object == object)) ||
          ((self.light_prim == prim) && (self.light_object == object));
+}
+
+ccl_device_inline float intersection_disc_determinant(const float2 a, const float2 b)
+{
+  return a.x * b.y - a.y * b.x;
+}
+
+/* The validated proxy uses triangles (0, 1, 2) and (0, 2, 3). Test the shared
+ * diagonal in disc coordinates to choose one face, including on the seam. */
+ccl_device_inline bool intersection_native_disc_proxy_uv(KernelGlobals kg,
+                                                          const ccl_global KernelNativeDisc &disc,
+                                                          const int object,
+                                                          const int prim,
+                                                          const float2 hit,
+                                                          ccl_private float2 *uv)
+{
+  const int position_offset = kernel_data_fetch(objects, object).position_offset;
+  const uint3 indices = kernel_data_fetch(tri_vindex, prim);
+  const float3 a = kernel_data_fetch(tri_verts, position_offset + indices.x) - float3(disc.center);
+  const float3 b = kernel_data_fetch(tri_verts, position_offset + indices.y) - float3(disc.center);
+  const float3 c = kernel_data_fetch(tri_verts, position_offset + indices.z) - float3(disc.center);
+  const float3 right = float3(disc.inverse_x);
+  const float3 up = float3(disc.inverse_y);
+  const float2 origin = make_float2(dot(right, a), dot(up, a));
+  const float2 edge_u = make_float2(dot(right, b), dot(up, b)) - origin;
+  const float2 edge_v = make_float2(dot(right, c), dot(up, c)) - origin;
+  const float2 offset = hit - origin;
+  const bool first_face = indices.y == 1;
+  const float side = intersection_disc_determinant(first_face ? edge_v : edge_u, offset);
+  const float inward = first_face ? -side : side;
+  const float area = intersection_disc_determinant(edge_u, edge_v);
+  const bool contains_hit = inward == 0.0f ? first_face : (inward > 0.0f) == (area > 0.0f);
+  if (area == 0.0f || !contains_hit) {
+    return false;
+  }
+  *uv = make_float2(intersection_disc_determinant(offset, edge_v),
+                    intersection_disc_determinant(edge_u, offset)) /
+        area;
+  return true;
+}
+
+/* Identify an exact cap plane from the triangle vertices and the object record. */
+ccl_device_inline bool intersection_native_cap_plane(KernelGlobals kg,
+                                                     const ccl_private Intersection *isect,
+                                                     ccl_private float &plane)
+{
+  if ((isect->type & PRIMITIVE_ALL) != PRIMITIVE_TRIANGLE) {
+    return false;
+  }
+  int first = 0;
+  int last = kernel_data.bvh.num_native_caps;
+  while (first < last) {
+    const int middle = first + (last - first) / 2;
+    const ccl_global KernelNativeCap &cap = kernel_data_fetch(native_caps, middle);
+    if (cap.object < isect->object) {
+      first = middle + 1;
+    }
+    else if (cap.object > isect->object) {
+      last = middle;
+    }
+    else {
+      const int offset = kernel_data_fetch(objects, cap.object).position_offset;
+      const uint3 triangle = kernel_data_fetch(tri_vindex, isect->prim);
+      plane = kernel_data_fetch(tri_verts, offset + triangle.x).z;
+      return (plane == cap.low_z || plane == cap.high_z) &&
+             plane == kernel_data_fetch(tri_verts, offset + triangle.y).z &&
+             plane == kernel_data_fetch(tri_verts, offset + triangle.z).z;
+    }
+  }
+  return false;
+}
+
+/* The projected cap is a triangle in world space, but the native filled
+ * region tests the near endpoint along a normalized object-space ray. */
+ccl_device_inline float intersection_native_cap_tmin(KernelGlobals kg,
+                                                      const ccl_private Ray *ray,
+                                                      const int object,
+                                                      const int prim,
+                                                      const float tmin,
+                                                      const float2 near_range)
+{
+  if (near_range.y <= 0.0f) {
+    return tmin;
+  }
+  int first = 0;
+  int last = kernel_data.bvh.num_native_caps;
+  while (first < last) {
+    const int middle = first + (last - first) / 2;
+    const ccl_global KernelNativeCap &cap = kernel_data_fetch(native_caps, middle);
+    if (cap.object < object) {
+      first = middle + 1;
+    }
+    else if (cap.object > object) {
+      last = middle;
+    }
+    else {
+      const int offset = kernel_data_fetch(objects, object).position_offset;
+      const uint3 tri = kernel_data_fetch(tri_vindex, prim);
+      const float z = kernel_data_fetch(tri_verts, offset + tri.x).z;
+      if ((z != cap.low_z && z != cap.high_z) ||
+          z != kernel_data_fetch(tri_verts, offset + tri.y).z ||
+          z != kernel_data_fetch(tri_verts, offset + tri.z).z)
+      {
+        return tmin;
+      }
+
+      /* Scale the direction before the dot products to protect against
+       * overflow for a finite inverse. The scale cancels in the ratio. */
+      const float3 direction = 0.25f * ray->D;
+      const float3 local = make_float3(dot(float3(cap.inverse_x), direction),
+                                       dot(float3(cap.inverse_y), direction),
+                                       dot(float3(cap.inverse_z), direction));
+      const float scale = reduce_max(fabs(local));
+      if (!(scale > 0.0f) || !isfinite_safe(scale)) {
+        return FLT_MAX;
+      }
+      const float normalized_length = len(local / scale);
+      constexpr float local_floor = 1.0e-6f;
+      const float floor_world = (0.25f * local_floor / scale) / normalized_length;
+      const float mapped_near = near_range.y > local_floor ?
+                                    max(floor_world,
+                                        near_range.y * (M_SQRT3_F / normalized_length)) :
+                                    floor_world;
+      /* At sub-floor distances the custom geometry replaces, rather than
+       * scales, the native near value. The range origin includes progress. */
+      const float lower = near_range.y <= local_floor ? near_range.x : tmin;
+      return max(lower, near_range.x + mapped_near);
+    }
+  }
+  return tmin;
+}
+
+/* Clip optional disc proxies in world space, including inside an instanced BVH.
+ * The authored disc test normalizes its local ray, so convert its local minimum
+ * back to a ray parameter using the original world direction. */
+ccl_device_inline float intersection_native_disc_tmin(KernelGlobals kg,
+                                                     const ccl_private Ray *ray,
+                                                     const uint visibility,
+                                                     const int object,
+                                                     const int prim,
+                                                     const float tmin,
+                                                     const float tmax,
+                                                     ccl_private float3 *rim_hit)
+{
+  *rim_hit = make_float3(FLT_MAX, 0.0f, 0.0f);
+  const int last = kernel_data.bvh.num_native_discs;
+  const bool apply_secondary_minimum =
+      ray->self.object != OBJECT_NONE &&
+      !(visibility & (PATH_RAY_VISIBILITY_CAMERA |
+                      SHADOW_CATCHER_VISIBILITY_SHIFT(PATH_RAY_VISIBILITY_CAMERA)));
+  if (!last || (!apply_secondary_minimum &&
+                (!kernel_data.bvh.have_native_disc_rims ||
+                 !(kernel_data_fetch(object_flag, object) & SD_OBJECT_NATIVE_DISC_RIM))))
+  {
+    return tmin;
+  }
+
+  const int index = object_native_disc_index(kg, object);
+  if (index < 0) {
+    return tmin;
+  }
+  const ccl_global KernelNativeDisc &disc = kernel_data_fetch(native_discs, index);
+  if (apply_secondary_minimum && ray->self.object == object) {
+    return FLT_MAX;
+  }
+
+  if (!apply_secondary_minimum && disc.inner_radius_squared < 0.0f) {
+    return tmin;
+  }
+  const float3 local = make_float3(dot(float3(disc.inverse_x), ray->D),
+                                   dot(float3(disc.inverse_y), ray->D),
+                                   dot(float3(disc.inverse_z), ray->D));
+  float minimum = tmin;
+  if (apply_secondary_minimum) {
+    const float scale = reduce_max(fabs(local));
+    if (scale <= 0.0f || !isfinite_safe(scale)) {
+      return FLT_MAX;
+    }
+    const float min_local_different_object = 1.0e-6f;
+    const float scaled_min = (disc.ray_min > min_local_different_object) ?
+                                 max(min_local_different_object / scale,
+                                     M_SQRT3_F * disc.ray_min) :
+                                 min_local_different_object / scale;
+    minimum = max(tmin, scaled_min / len(local / scale));
+  }
+  if (disc.inner_radius_squared >= 0.0f) {
+    if (local.z == 0.0f || !isfinite_safe(local.z)) {
+      return FLT_MAX;
+    }
+    const float3 origin = ray->P - float3(disc.center);
+    const float plane_t = -dot(float3(disc.inverse_z), origin) / local.z;
+    if (!(plane_t >= minimum && plane_t < tmax)) {
+      return FLT_MAX;
+    }
+    const float3 hit = origin + plane_t * ray->D;
+    const float x = dot(float3(disc.inverse_x), hit);
+    const float y = dot(float3(disc.inverse_y), hit);
+    const float radius_squared = x * x + y * y;
+    if (!(radius_squared >= disc.inner_radius_squared && radius_squared <= 1.0f)) {
+      return FLT_MAX;
+    }
+    float2 uv;
+    if (!intersection_native_disc_proxy_uv(kg, disc, object, prim, make_float2(x, y), &uv)) {
+      return FLT_MAX;
+    }
+    *rim_hit = make_float3(plane_t, uv.x, uv.y);
+  }
+  return minimum;
 }
 
 ccl_device_inline bool intersection_skip_self_local(const ccl_ray_data RaySelfPrimitives &self,

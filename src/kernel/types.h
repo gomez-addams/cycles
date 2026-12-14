@@ -1000,6 +1000,8 @@ enum ShaderRuntimeFlag {
   SR_BSDF_HAS_DISPERSION = (1 << 13),
   /* Surface graph supplied per-hit inputs for the direct-only highlight. */
   SR_NATIVE_SPECULAR_INPUTS = (1 << 14),
+  /* Surface graph supplied a selector for native diffuse gathering. */
+  SR_NATIVE_GATHER_SELECTOR = (1 << 15),
 
   /* Flags that indicate the presence of closures. */
   SR_CLOSURE_FLAG = (SR_EMISSION | SR_BSDF | SR_BSDF_HAS_EVAL | SR_BSSRDF | SR_HOLDOUT |
@@ -1082,6 +1084,9 @@ enum ShaderDataObjectFlag : uint {
   SD_OBJECT_HAS_VOLUME_MOTION = (1u << 11),
   /* Geometry has per-corner normals instead of per-vertex. */
   SD_OBJECT_HAS_CORNER_NORMALS = (1u << 12),
+  /* Native surface receives direct light without shadow attenuation. */
+  SD_OBJECT_NO_RECEIVE_SHADOWS = (1u << 13),
+  SD_OBJECT_NATIVE_DISC_RIM = (1u << 14),
 
   /* object is using caustics */
   SD_OBJECT_CAUSTICS = (SD_OBJECT_CAUSTICS_CASTER | SD_OBJECT_CAUSTICS_RECEIVER),
@@ -1090,7 +1095,8 @@ enum ShaderDataObjectFlag : uint {
                      SD_OBJECT_NEGATIVE_SCALE | SD_OBJECT_HAS_VOLUME |
                      SD_OBJECT_INTERSECTS_VOLUME | SD_OBJECT_SHADOW_CATCHER |
                      SD_OBJECT_HAS_VOLUME_ATTRIBUTES | SD_OBJECT_CAUSTICS |
-                     SD_OBJECT_HAS_VOLUME_MOTION | SD_OBJECT_HAS_CORNER_NORMALS)
+                     SD_OBJECT_HAS_VOLUME_MOTION | SD_OBJECT_HAS_CORNER_NORMALS |
+                     SD_OBJECT_NO_RECEIVE_SHADOWS | SD_OBJECT_NATIVE_DISC_RIM)
 };
 
 struct ccl_align(SHADER_DATA_ALIGNMENT) ShaderData {
@@ -1176,6 +1182,8 @@ struct ccl_align(SHADER_DATA_ALIGNMENT) ShaderData {
 
   /* Optional direct highlight normal in XYZ and strength in W. */
   float4 native_specular_inputs;
+  float native_gather_selector;
+  packed_float3 native_specular_tint;
 
   /* At the end so we can adjust size in ShaderDataTinyStorage. */
   struct ShaderClosure closure[MAX_CLOSURE];
@@ -1528,6 +1536,7 @@ enum NativeFogFlag : uint {
   NATIVE_VOLUME_MIST = (1u << 7),
   NATIVE_MIST_EVOLVING = (1u << 8),
   NATIVE_VOLUME_CLOUDS = (1u << 9),
+  NATIVE_CLOSED_SPHERE = (1u << 10),
 };
 /* Native Fog reflection records store ambient RGB, direct RGB, then positional tint RGB. */
 enum NativeFogReflectionLayout : uint {
@@ -1622,6 +1631,27 @@ struct ccl_align(16) KernelNativePlane {
 };
 static_assert_align(KernelNativePlane, 16);
 
+struct ccl_align(16) KernelNativeDisc {
+  packed_float3 inverse_x;
+  float ray_min;
+  packed_float3 inverse_y;
+  int object;
+  packed_float3 inverse_z;
+  float inner_radius_squared;
+  packed_float3 center;
+};
+static_assert_align(KernelNativeDisc, 16);
+
+struct ccl_align(16) KernelNativeCap {
+  packed_float3 inverse_x;
+  int object;
+  packed_float3 inverse_y;
+  float low_z;
+  packed_float3 inverse_z;
+  float high_z;
+};
+static_assert_align(KernelNativeCap, 16);
+
 struct KernelObject {
   Transform tfm;
   Transform itfm;
@@ -1711,9 +1741,20 @@ struct KernelCurve {
   int shader_id;
   int first_key;
   int num_keys;
-  int type;
+  int native_strand_uv;
 };
 static_assert_align(KernelCurve, 16);
+
+enum NativeStrandUVIndex : int {
+  NATIVE_STRAND_ORDINARY_CURVE = -1,
+  NATIVE_STRAND_NO_UV = -2,
+};
+
+struct ccl_align(16) KernelNativeStrandUV {
+  float4 center_radius;
+  packed_float3 orientation;
+};
+static_assert_align(KernelNativeStrandUV, 16);
 
 struct KernelCurveSegment {
   int prim;
@@ -1763,6 +1804,8 @@ struct KernelSunLight {
   int has_native_shadow_origin;
   packed_float3 native_shadow_through_color;
   float native_shadow_through_threshold;
+  int native_shadow_miss_samples;
+  float native_shadow_radius;
 };
 
 struct KernelLight {
@@ -1922,14 +1965,15 @@ struct KernelShader {
   float cryptomatte_id;
   int flags;
   int pass_id;
-  int pad2, pad3;
+  /* Split the scaled world tangent across padding to preserve shader layout. */
+  float native_specular_axis_x, native_specular_axis_y;
 
   float native_specular_color[3];
   float native_specular_exponent1;
   float native_specular_exponent2;
   float native_specular_weight1;
   float native_specular_weight2;
-  int pad4;
+  float native_specular_axis_z;
 };
 static_assert_align(KernelShader, 16);
 

@@ -187,6 +187,13 @@ class Mesh : public Geometry {
   unique_ptr<SubdParams> subd_params;
 
  public:
+  BoundBox native_disc_rim_bounds = BoundBox::empty;
+
+  bool has_native_disc_rim() const
+  {
+    return native_disc_rim_bounds.min.x <= native_disc_rim_bounds.max.x;
+  }
+
   /* Functions */
   Mesh();
 

@@ -1202,6 +1202,12 @@ int ShaderGraph::get_num_closures()
     else if (CLOSURE_IS_BSDF_MULTISCATTER(closure_type)) {
       num_closures += 2;
     }
+    else if (node->type == GlossyBsdfNode::get_node_type() &&
+             static_cast<GlossyBsdfNode *>(node)->get_native_reflection_cone() > 0.0f)
+    {
+      /* Reserve the auxiliary mirror data even in a single-closure scene. */
+      num_closures += 2;
+    }
     else if (CLOSURE_IS_PRINCIPLED(closure_type)) {
       num_closures += 12;
     }

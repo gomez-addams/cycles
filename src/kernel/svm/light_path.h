@@ -147,7 +147,15 @@ ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
       if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
         const float3 cone = native_texture_cone_state(state);
         if (cone.y >= 0.0f) {
-          const float incidence = saturatef(fabsf(dot(sd->wi, sd->Ng)));
+          /* Projected height uses the interpolated hit normal before perturbation. */
+          const bool mesh_receiver =
+              (sd->type & PRIMITIVE_TRIANGLE) &&
+              ((kernel_data.kernel_features & (KERNEL_FEATURE_NATIVE_PROJECTED_MIRRORS |
+                                               KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS |
+                                               KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS)) ||
+               ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER) &&
+                kernel_data.integrator.native_receiver_diffuse_tangent > 0.0f));
+          const float incidence = saturatef(fabsf(dot(sd->wi, mesh_receiver ? sd->N : sd->Ng)));
           const float reduction = incidence * (2.0f - incidence);
           const float distance = max(0.0f, sd->ray_length - cone.z);
           if (sd->type == PRIMITIVE_NATIVE_PLANE) {

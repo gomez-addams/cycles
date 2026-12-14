@@ -2357,6 +2357,10 @@ NODE_DEFINE(GlossyBsdfNode)
   SOCKET_IN_FLOAT(roughness, "Roughness", 0.5f);
   SOCKET_IN_FLOAT(anisotropy, "Anisotropy", 0.0f);
   SOCKET_IN_FLOAT(rotation, "Rotation", 0.0f);
+  SOCKET_IN_FLOAT(native_reflectivity, "Native Reflectivity", -1.0f);
+  SOCKET_IN_FLOAT(native_importance_threshold, "Native Importance Threshold", 0.0f);
+  SOCKET_INT(native_reflection_limit, "Native Reflection Limit", -1);
+  SOCKET_FLOAT(native_reflection_cone, "Native Reflection Cone", 0.0f);
 
   SOCKET_OUT_CLOSURE(BSDF, "BSDF");
 
@@ -2373,6 +2377,18 @@ bool GlossyBsdfNode::is_isotropic()
   /* Keep in sync with the thresholds in OSL's node_glossy_bsdf and SVM's svm_node_closure_bsdf.
    */
   return (!input("Anisotropy")->link && fabsf(anisotropy) <= 1e-4f);
+}
+
+uint64_t GlossyBsdfNode::get_feature()
+{
+  const uint64_t features = BsdfNode::get_feature();
+  if (distribution == CLOSURE_BSDF_MICROFACET_GGX_ID &&
+      (native_reflectivity >= 0.0f || input("Native Reflectivity")->link ||
+       native_reflection_cone > 0.0f))
+  {
+    return features | KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE;
+  }
+  return features;
 }
 
 void GlossyBsdfNode::attributes(Shader *shader, AttributeRequestSet *attributes)
@@ -2407,6 +2423,11 @@ void GlossyBsdfNode::compile(SVMCompiler &compiler)
                         .roughness = compiler.input_float("Roughness"),
                         .anisotropy = compiler.input_float("Anisotropy"),
                         .rotation = compiler.input_float("Rotation"),
+                        .native_reflectivity = compiler.input_float("Native Reflectivity"),
+                        .native_importance_threshold = compiler.input_float(
+                            "Native Importance Threshold"),
+                        .native_reflection_limit = native_reflection_limit,
+                        .native_reflection_cone = native_reflection_cone,
                         .normal_offset = compiler.input_link("Normal"),
                         .tangent_offset = compiler.input_link("Tangent"),
                     });
@@ -2522,6 +2543,9 @@ NODE_DEFINE(RefractionBsdfNode)
   SOCKET_IN_FLOAT(roughness, "Roughness", 0.0f);
   SOCKET_IN_FLOAT(IOR, "IOR", 0.3f);
   SOCKET_BOOLEAN(allow_same_side_transmission, "Allow Same Side Transmission", false);
+  SOCKET_INT(native_dielectric_medium, "Native Dielectric Medium", 0);
+  SOCKET_IN_FLOAT(native_dielectric_transparency, "Native Dielectric Transparency", 0.0f);
+  SOCKET_FLOAT(native_dielectric_threshold, "Native Dielectric Threshold", 0.0f);
 
   SOCKET_OUT_CLOSURE(BSDF, "BSDF");
 
@@ -2542,6 +2566,10 @@ void RefractionBsdfNode::compile(SVMCompiler &compiler)
                         .ior = compiler.input_float("IOR"),
                         .normal_offset = compiler.input_link("Normal"),
                         .allow_same_side_transmission = allow_same_side_transmission,
+                        .native_dielectric_medium = uint8_t(native_dielectric_medium),
+                        .native_dielectric_transparency = compiler.input_float(
+                            "Native Dielectric Transparency"),
+                        .native_dielectric_threshold = native_dielectric_threshold,
                     });
 }
 
@@ -2999,6 +3027,8 @@ NODE_DEFINE(TransparentBsdfNode)
 
   SOCKET_IN_COLOR(color, "Color", one_float3());
   SOCKET_IN_FLOAT(surface_mix_weight, "SurfaceMixWeight", 0.0f, SocketType::SVM_INTERNAL);
+  SOCKET_IN_FLOAT(native_transparency, "Native Transparency", 1.0f);
+  SOCKET_IN_FLOAT(native_importance_threshold, "Native Importance Threshold", -1.0f);
 
   SOCKET_OUT_CLOSURE(BSDF, "BSDF");
 
@@ -3010,9 +3040,23 @@ TransparentBsdfNode::TransparentBsdfNode() : BsdfNode(get_node_type())
   closure = CLOSURE_BSDF_TRANSPARENT_ID;
 }
 
+uint64_t TransparentBsdfNode::get_feature()
+{
+  const uint64_t features = BsdfNode::get_feature();
+  if (native_importance_threshold >= 0.0f || input("Native Importance Threshold")->link) {
+    return features | KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE;
+  }
+  return features;
+}
+
 void TransparentBsdfNode::compile(SVMCompiler &compiler)
 {
-  BsdfNode::compile(compiler, SVMNodeSimpleBsdfData{});
+  BsdfNode::compile(compiler,
+                    SVMNodeTransparentBsdfData{
+                        .native_transparency = compiler.input_float("Native Transparency"),
+                        .native_importance_threshold = compiler.input_float(
+                            "Native Importance Threshold"),
+                    });
 }
 
 void TransparentBsdfNode::compile(OSLCompiler &compiler)
@@ -6675,6 +6719,8 @@ NODE_DEFINE(OutputNode)
   SOCKET_IN_NORMAL(normal, "Normal", zero_float3());
   SOCKET_IN_FLOAT(native_specular_strength, "Native Specular Strength", 1.0f);
   SOCKET_IN_NORMAL(native_specular_normal, "Native Specular Normal", zero_float3());
+  SOCKET_IN_COLOR(native_specular_tint, "Native Specular Tint", one_float3());
+  SOCKET_IN_FLOAT(native_gather_selector, "Native Gather Selector", 0.0f);
 
   return type;
 }
@@ -6688,7 +6734,8 @@ void OutputNode::compile(SVMCompiler &compiler)
 {
   if (compiler.output_type() == SHADER_TYPE_SURFACE) {
     if (input("Native Specular Strength")->link || get_native_specular_strength() != 1.0f ||
-        input("Native Specular Normal")->link || !is_zero(get_native_specular_normal()))
+        input("Native Specular Normal")->link || !is_zero(get_native_specular_normal()) ||
+        input("Native Specular Tint")->link || get_native_specular_tint() != one_float3())
     {
       compiler.add_node(
           this,
@@ -6696,7 +6743,14 @@ void OutputNode::compile(SVMCompiler &compiler)
           SVMNodeSetNativeSpecularInputs{
               .strength = compiler.input_float("Native Specular Strength"),
               .normal = compiler.input_float3("Native Specular Normal"),
+              .tint = compiler.input_float3("Native Specular Tint"),
           });
+    }
+    const ShaderInput *selector = input("Native Gather Selector");
+    if (selector->link || (selector->constant_folded_in && get_native_gather_selector() != 0.0f))
+    {
+      compiler.add_node(
+          this, NODE_SET_NATIVE_GATHER_SELECTOR, compiler.input_float("Native Gather Selector"));
     }
   }
   else if (compiler.output_type() == SHADER_TYPE_DISPLACEMENT) {
