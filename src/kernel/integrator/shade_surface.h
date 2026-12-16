@@ -351,9 +351,11 @@ ccl_device_inline Spectrum integrate_surface_native_specular(KernelGlobals kg,
 
   const ccl_global KernelShader &shader = kernel_data_fetch(shaders, (sd->shader & SHADER_MASK));
   float x = saturatef(normal_half * normal_half / len_squared(half_vector));
-  const float3 axis = make_float3(shader.native_specular_axis_x,
-                                  shader.native_specular_axis_y,
-                                  shader.native_specular_axis_z);
+  const float3 axis = (sd->runtime_flag & SR_NATIVE_SPECULAR_ANISOTROPY) ?
+                          float3(sd->native_specular_anisotropy) :
+                          make_float3(shader.native_specular_axis_x,
+                                      shader.native_specular_axis_y,
+                                      shader.native_specular_axis_z);
   if (!is_zero(axis)) {
     /* SfSurfaceShader, SrPrepareAnisotropicLighting. The authored planar axis need
      * not be perpendicular to the shading normal. Keep the raw cross product. */
@@ -1105,7 +1107,7 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
   }
 
   const bool secondary_receiver = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER) &&
-                                  kernel_data.integrator.native_receiver_diffuse_tangent > 0.0f;
+                                  kernel_data.integrator.native_receiver_diffuse_tangent >= 0.0f;
   const float projected_mirror_min = projected_mirror ?
                                          kernel_data.integrator.native_texture_cone_min_distance :
                                          0.0f;
@@ -1194,7 +1196,7 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
 #ifdef __LIGHT_LINKING__
     if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_LINKING) {
       INTEGRATOR_STATE_WRITE(state, path, mis_ray_object) = sd->object;
-      if (label & LABEL_DIFFUSE) {
+      if ((label & LABEL_DIFFUSE) && kernel_data.integrator.native_receiver_diffuse_tangent > 0.0f) {
         /* Diffuse scattering starts a new illumination choice at this receiver. */
         INTEGRATOR_STATE_WRITE(state, path, glossy_path_light_set) = -1;
       }
@@ -1229,7 +1231,7 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
       receiver_cone.z = cone_start -
                         dot(INTEGRATOR_STATE(state, ray, P) - sd->P,
                             INTEGRATOR_STATE(state, ray, D));
-      if (label & LABEL_DIFFUSE) {
+      if ((label & LABEL_DIFFUSE) && kernel_data.integrator.native_receiver_diffuse_tangent > 0.0f) {
         const float tangent = kernel_data.integrator.native_receiver_diffuse_tangent;
         receiver_cone.y = max(receiver_cone.y, tangent);
         if (tangent <= 1.0f) {

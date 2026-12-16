@@ -6728,6 +6728,7 @@ NODE_DEFINE(OutputNode)
       native_specular_smoothness, "Native Specular Smoothness", make_float3(-1.0f, -1.0f, 0.0f));
   SOCKET_IN_VECTOR(
       native_specular_weights, "Native Specular Weights", make_float3(-1.0f, -1.0f, 0.0f));
+  SOCKET_IN_VECTOR(native_specular_anisotropy, "Native Specular Anisotropy", zero_float3());
   SOCKET_IN_FLOAT(native_gather_selector, "Native Gather Selector", 0.0f);
 
   return type;
@@ -6743,6 +6744,7 @@ void OutputNode::compile(SVMCompiler &compiler)
   if (compiler.output_type() == SHADER_TYPE_SURFACE) {
     const ShaderInput *smoothness_in = input("Native Specular Smoothness");
     const ShaderInput *weights_in = input("Native Specular Weights");
+    const ShaderInput *anisotropy_in = input("Native Specular Anisotropy");
     const bool has_smoothness = smoothness_in->link != nullptr ||
                                 smoothness_in->constant_folded_in ||
                                 get_native_specular_smoothness().x >= 0.0f ||
@@ -6750,10 +6752,13 @@ void OutputNode::compile(SVMCompiler &compiler)
     const bool has_weights = weights_in->link != nullptr || weights_in->constant_folded_in ||
                              get_native_specular_weights().x >= 0.0f ||
                              get_native_specular_weights().y >= 0.0f;
+    const bool has_anisotropy = anisotropy_in->link != nullptr ||
+                                anisotropy_in->constant_folded_in ||
+                                !is_zero(get_native_specular_anisotropy());
     if (input("Native Specular Strength")->link || get_native_specular_strength() != 1.0f ||
         input("Native Specular Normal")->link || !is_zero(get_native_specular_normal()) ||
         input("Native Specular Tint")->link || get_native_specular_tint() != one_float3() ||
-        has_smoothness || has_weights)
+        has_smoothness || has_weights || has_anisotropy)
     {
       compiler.add_node(
           this,
@@ -6764,7 +6769,9 @@ void OutputNode::compile(SVMCompiler &compiler)
               .tint = compiler.input_float3("Native Specular Tint"),
               .smoothness = compiler.input_float3("Native Specular Smoothness"),
               .weights = compiler.input_float3("Native Specular Weights"),
-              .has_lobe = (has_smoothness ? 1U : 0U) | (has_weights ? 2U : 0U),
+              .anisotropy = compiler.input_float3("Native Specular Anisotropy"),
+              .has_lobe = (has_smoothness ? 1U : 0U) | (has_weights ? 2U : 0U) |
+                          (has_anisotropy ? 4U : 0U),
           });
     }
     const ShaderInput *selector = input("Native Gather Selector");

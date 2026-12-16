@@ -1142,6 +1142,8 @@ void SVMCompiler::compile_type(Shader *shader, ShaderGraph *graph, ShaderType ty
       find_dependencies(
           dependencies, state.nodes_done, output->input("Native Specular Smoothness"));
       find_dependencies(dependencies, state.nodes_done, output->input("Native Specular Weights"));
+      find_dependencies(
+          dependencies, state.nodes_done, output->input("Native Specular Anisotropy"));
       find_dependencies(dependencies, state.nodes_done, output->input("Native Gather Selector"));
       generate_svm_nodes(dependencies, &state);
       generate_node(output, state.nodes_done);

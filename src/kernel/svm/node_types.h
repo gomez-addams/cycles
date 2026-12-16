@@ -947,6 +947,7 @@ struct SVMNodeSetNativeSpecularInputs {
   SVMInputFloat3 tint;
   SVMInputFloat3 smoothness;
   SVMInputFloat3 weights;
+  SVMInputFloat3 anisotropy;
   uint has_lobe;
 };
 static_assert(alignof(SVMNodeSetNativeSpecularInputs) <= alignof(uint));

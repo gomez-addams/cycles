@@ -350,7 +350,7 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
               isfinite_safe(strength) ? max(strength, 0.0f) : 0.0f);
           sd->native_specular_tint = packed_float3(isfinite_safe(tint) ? tint : zero_float3());
           sd->runtime_flag |= SR_NATIVE_SPECULAR_INPUTS;
-          if (node.has_lobe != 0U) {
+          if ((node.has_lobe & (1U | 2U)) != 0U) {
             const ccl_global KernelShader &shader = kernel_data_fetch(
                 shaders, (sd->shader & SHADER_MASK));
             float exponent1 = shader.native_specular_exponent1;
@@ -373,6 +373,12 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
             }
             sd->native_specular_lobe = make_float4(exponent1, exponent2, weight1, weight2);
             sd->runtime_flag |= SR_NATIVE_SPECULAR_LOBE;
+          }
+          if (node.has_lobe & 4U) {
+            const float3 anisotropy = stack_load(stack, node.anisotropy);
+            sd->native_specular_anisotropy = packed_float3(isfinite_safe(anisotropy) ? anisotropy :
+                                                                                       zero_float3());
+            sd->runtime_flag |= SR_NATIVE_SPECULAR_ANISOTROPY;
           }
         }
       }

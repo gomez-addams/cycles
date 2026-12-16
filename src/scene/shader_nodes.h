@@ -223,6 +223,7 @@ class OutputNode : public ShaderNode {
   NODE_SOCKET_API(float3, native_specular_tint)
   NODE_SOCKET_API(float3, native_specular_smoothness)
   NODE_SOCKET_API(float3, native_specular_weights)
+  NODE_SOCKET_API(float3, native_specular_anisotropy)
   NODE_SOCKET_API(float, native_gather_selector)
 
   /* Don't allow output node de-duplication. */

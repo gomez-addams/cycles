@@ -348,7 +348,8 @@ static void xml_read_shader_graph(XMLReadState &state, Shader *shader, const xml
                input == graph->output()->input("Native Specular Normal") ||
                input == graph->output()->input("Native Specular Tint") ||
                input == graph->output()->input("Native Specular Smoothness") ||
-               input == graph->output()->input("Native Specular Weights")))
+               input == graph->output()->input("Native Specular Weights") ||
+               input == graph->output()->input("Native Specular Anisotropy")))
           {
             throw std::invalid_argument("Mapped direct specular requires the SVM shading system.");
           }
@@ -2317,10 +2318,10 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
         char *end = nullptr;
         const float value = std::strtof(start, &end);
         if (!texture_cone || !state.scene->integrator->get_use_native_light_receiver() ||
-            end == start || *end != '\0' || !std::isfinite(value) || value <= 0.0f || value > 1.01f)
+            end == start || *end != '\0' || !std::isfinite(value) || value < 0.0f || value > 1.01f)
         {
           throw std::invalid_argument("Secondary light receivers require a texture cone and "
-                                      "a diffuse tangent in (0, 1.01].");
+                                      "a diffuse tangent in [0, 1.01].");
         }
       }
       if (state.scene->integrator->get_use_native_projected_mirrors() && !texture_cone) {

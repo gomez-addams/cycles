@@ -996,6 +996,7 @@ static void options_parse(const int argc, const char **argv)
     printf("Shader node: native_light_receiver\n");
     printf("Shader node: native_disk_light_receiver\n");
     printf("Integrator: native_receiver_diffuse_tangent\n");
+    printf("Integrator: native_receiver_reflection_cone\n");
     printf("Integrator: native_receiver_cone_diameter\n");
     printf("Integrator: native_mapped_mirror\n");
     printf("Integrator: native_opaque_mirror_caustics\n");
@@ -1065,6 +1066,7 @@ static void options_parse(const int argc, const char **argv)
       printf("Glossy BSDF: native_reflection_importance\n");
       printf("Glossy BSDF: native_reflection_cone\n");
       printf("Shader: native_specular_lobe_inputs\n");
+      printf("Shader: native_specular_anisotropy_input\n");
       printf("Shader: native_reflection_cone_input\n");
     }
     exit(EXIT_SUCCESS);

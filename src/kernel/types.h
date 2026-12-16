@@ -1004,6 +1004,8 @@ enum ShaderRuntimeFlag {
   SR_NATIVE_GATHER_SELECTOR = (1 << 15),
   /* Surface graph supplied per-hit smoothness and weights for the direct-only highlight. */
   SR_NATIVE_SPECULAR_LOBE = (1 << 16),
+  /* Surface graph supplied a per-hit anisotropy axis for the direct-only highlight. */
+  SR_NATIVE_SPECULAR_ANISOTROPY = (1 << 17),
 
   /* Flags that indicate the presence of closures. */
   SR_CLOSURE_FLAG = (SR_EMISSION | SR_BSDF | SR_BSDF_HAS_EVAL | SR_BSSRDF | SR_HOLDOUT |
@@ -1188,6 +1190,7 @@ struct ccl_align(SHADER_DATA_ALIGNMENT) ShaderData {
   float4 native_specular_lobe;
   float native_gather_selector;
   packed_float3 native_specular_tint;
+  packed_float3 native_specular_anisotropy;
 
   /* At the end so we can adjust size in ShaderDataTinyStorage. */
   struct ShaderClosure closure[MAX_CLOSURE];

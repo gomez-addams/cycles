@@ -1286,7 +1286,7 @@ ccl_device void surface_shader_eval(KernelGlobals kg,
   sd->num_closure = 0;
   sd->num_closure_left = max_closures;
   sd->runtime_flag &= ~(SR_NATIVE_SPECULAR_INPUTS | SR_NATIVE_SPECULAR_LOBE |
-                        SR_NATIVE_GATHER_SELECTOR);
+                        SR_NATIVE_SPECULAR_ANISOTROPY | SR_NATIVE_GATHER_SELECTOR);
   sd->closure_transparent_extinction = zero_spectrum();
 
 #ifdef __OSL__

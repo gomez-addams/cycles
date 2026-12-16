@@ -154,7 +154,7 @@ ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
                                                KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS |
                                                KERNEL_FEATURE_NATIVE_CAUSTICS_SHADOWS)) ||
                ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER) &&
-                kernel_data.integrator.native_receiver_diffuse_tangent > 0.0f));
+                kernel_data.integrator.native_receiver_diffuse_tangent >= 0.0f));
           const float incidence = saturatef(fabsf(dot(sd->wi, mesh_receiver ? sd->N : sd->Ng)));
           const float reduction = incidence * (2.0f - incidence);
           const float distance = max(0.0f, sd->ray_length - cone.z);
