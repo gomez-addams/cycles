@@ -1002,6 +1002,8 @@ enum ShaderRuntimeFlag {
   SR_NATIVE_SPECULAR_INPUTS = (1 << 14),
   /* Surface graph supplied a selector for native diffuse gathering. */
   SR_NATIVE_GATHER_SELECTOR = (1 << 15),
+  /* Surface graph supplied per-hit smoothness and weights for the direct-only highlight. */
+  SR_NATIVE_SPECULAR_LOBE = (1 << 16),
 
   /* Flags that indicate the presence of closures. */
   SR_CLOSURE_FLAG = (SR_EMISSION | SR_BSDF | SR_BSDF_HAS_EVAL | SR_BSSRDF | SR_HOLDOUT |
@@ -1182,6 +1184,8 @@ struct ccl_align(SHADER_DATA_ALIGNMENT) ShaderData {
 
   /* Optional direct highlight normal in XYZ and strength in W. */
   float4 native_specular_inputs;
+  /* Optional direct highlight exponents (x, y) and weights (z, w). */
+  float4 native_specular_lobe;
   float native_gather_selector;
   packed_float3 native_specular_tint;
 

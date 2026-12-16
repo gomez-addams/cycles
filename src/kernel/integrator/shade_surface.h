@@ -371,14 +371,17 @@ ccl_device_inline Spectrum integrate_surface_native_specular(KernelGlobals kg,
     }
     strength *= dot(normal, light_direction);
   }
-  float lobe = (shader.native_specular_exponent1 == 0.0f) ?
-                   1.0f :
-                   powf(x, shader.native_specular_exponent1);
-  if (shader.native_specular_weight2 != 0.0f) {
-    const float second = (shader.native_specular_exponent2 == 0.0f) ?
-                             1.0f :
-                             powf(x, shader.native_specular_exponent2);
-    lobe = lobe * shader.native_specular_weight1 + second * shader.native_specular_weight2;
+  const bool per_hit_lobe = (sd->runtime_flag & SR_NATIVE_SPECULAR_LOBE) != 0;
+  const float exponent1 = per_hit_lobe ? sd->native_specular_lobe.x :
+                                         shader.native_specular_exponent1;
+  const float exponent2 = per_hit_lobe ? sd->native_specular_lobe.y :
+                                         shader.native_specular_exponent2;
+  const float weight1 = per_hit_lobe ? sd->native_specular_lobe.z : shader.native_specular_weight1;
+  const float weight2 = per_hit_lobe ? sd->native_specular_lobe.w : shader.native_specular_weight2;
+  float lobe = (exponent1 == 0.0f) ? 1.0f : powf(x, exponent1);
+  if (weight2 != 0.0f) {
+    const float second = (exponent2 == 0.0f) ? 1.0f : powf(x, exponent2);
+    lobe = lobe * weight1 + second * weight2;
   }
   float3 color = make_float3(shader.native_specular_color[0],
                              shader.native_specular_color[1],

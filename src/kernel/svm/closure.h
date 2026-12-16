@@ -625,7 +625,10 @@ ccl_device
                                                 -1.0f;
       const float threshold = native_mirror ? stack_load(stack, bsdf_data.native_importance_threshold) :
                                              -1.0f;
-      const float cone = bsdf_data.native_reflection_cone;
+      const float cone_input = native_mirror ?
+                                   stack_load(stack, bsdf_data.native_reflection_cone_input) :
+                                   -1.0f;
+      const float cone = (cone_input >= 0.0f) ? cone_input : bsdf_data.native_reflection_cone;
       const bool projected_mirror = native_mirror &&
                                     (kernel_data.kernel_features &
                                      KERNEL_FEATURE_NATIVE_PROJECTED_MIRRORS) &&

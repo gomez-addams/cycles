@@ -221,6 +221,8 @@ class OutputNode : public ShaderNode {
   NODE_SOCKET_API(float, native_specular_strength)
   NODE_SOCKET_API(float3, native_specular_normal)
   NODE_SOCKET_API(float3, native_specular_tint)
+  NODE_SOCKET_API(float3, native_specular_smoothness)
+  NODE_SOCKET_API(float3, native_specular_weights)
   NODE_SOCKET_API(float, native_gather_selector)
 
   /* Don't allow output node de-duplication. */
@@ -710,6 +712,7 @@ class GlossyBsdfNode : public BsdfNode {
   NODE_SOCKET_API(float, native_importance_threshold)
   NODE_SOCKET_API(int, native_reflection_limit)
   NODE_SOCKET_API(float, native_reflection_cone)
+  NODE_SOCKET_API(float, native_reflection_cone_input)
   NODE_SOCKET_API(ClosureType, distribution)
 
   void attributes(Shader *shader, AttributeRequestSet *attributes) override;

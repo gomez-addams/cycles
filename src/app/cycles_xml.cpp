@@ -346,7 +346,9 @@ static void xml_read_shader_graph(XMLReadState &state, Shader *shader, const xml
           if (state.scene->params.shadingsystem != SHADINGSYSTEM_SVM &&
               (input == graph->output()->input("Native Specular Strength") ||
                input == graph->output()->input("Native Specular Normal") ||
-               input == graph->output()->input("Native Specular Tint")))
+               input == graph->output()->input("Native Specular Tint") ||
+               input == graph->output()->input("Native Specular Smoothness") ||
+               input == graph->output()->input("Native Specular Weights")))
           {
             throw std::invalid_argument("Mapped direct specular requires the SVM shading system.");
           }
@@ -3004,6 +3006,8 @@ bool xml_read_file(Scene *scene, const char *filepath, const bool has_field_inpu
         if (++opaque_lobes > 1 || glossy->get_native_reflection_limit() != 1 ||
             glossy->get_distribution() != CLOSURE_BSDF_MICROFACET_GGX_ID ||
             glossy->get_native_reflection_cone() != 0.0f ||
+            glossy->get_native_reflection_cone_input() >= 0.0f ||
+            node->input("Native Reflection Cone Input")->link ||
             !std::isfinite(threshold) || threshold < 0.0f ||
             node->input("Native Importance Threshold")->link ||
             (!node->input("Native Reflectivity")->link &&

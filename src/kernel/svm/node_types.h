@@ -945,6 +945,9 @@ struct SVMNodeSetNativeSpecularInputs {
   SVMInputFloat strength;
   SVMInputFloat3 normal;
   SVMInputFloat3 tint;
+  SVMInputFloat3 smoothness;
+  SVMInputFloat3 weights;
+  uint has_lobe;
 };
 static_assert(alignof(SVMNodeSetNativeSpecularInputs) <= alignof(uint));
 static_assert(sizeof(SVMNodeSetNativeSpecularInputs) % sizeof(uint) == 0);
@@ -1118,6 +1121,7 @@ struct SVMNodeGlossyBsdfData {
   SVMInputFloat rotation;
   SVMInputFloat native_reflectivity;
   SVMInputFloat native_importance_threshold;
+  SVMInputFloat native_reflection_cone_input;
   int native_reflection_limit;
   float native_reflection_cone;
   SVMStackOffset normal_offset;

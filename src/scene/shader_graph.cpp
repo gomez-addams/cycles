@@ -1203,7 +1203,9 @@ int ShaderGraph::get_num_closures()
       num_closures += 2;
     }
     else if (node->type == GlossyBsdfNode::get_node_type() &&
-             static_cast<GlossyBsdfNode *>(node)->get_native_reflection_cone() > 0.0f)
+             (static_cast<GlossyBsdfNode *>(node)->get_native_reflection_cone() > 0.0f ||
+              static_cast<GlossyBsdfNode *>(node)->get_native_reflection_cone_input() >= 0.0f ||
+              node->input("Native Reflection Cone Input")->link != nullptr))
     {
       /* Reserve the auxiliary mirror data even in a single-closure scene. */
       num_closures += 2;

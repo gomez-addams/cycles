@@ -2361,6 +2361,7 @@ NODE_DEFINE(GlossyBsdfNode)
   SOCKET_IN_FLOAT(native_importance_threshold, "Native Importance Threshold", 0.0f);
   SOCKET_INT(native_reflection_limit, "Native Reflection Limit", -1);
   SOCKET_FLOAT(native_reflection_cone, "Native Reflection Cone", 0.0f);
+  SOCKET_IN_FLOAT(native_reflection_cone_input, "Native Reflection Cone Input", -1.0f);
 
   SOCKET_OUT_CLOSURE(BSDF, "BSDF");
 
@@ -2384,7 +2385,8 @@ uint64_t GlossyBsdfNode::get_feature()
   const uint64_t features = BsdfNode::get_feature();
   if (distribution == CLOSURE_BSDF_MICROFACET_GGX_ID &&
       (native_reflectivity >= 0.0f || input("Native Reflectivity")->link ||
-       native_reflection_cone > 0.0f))
+       native_reflection_cone > 0.0f || native_reflection_cone_input >= 0.0f ||
+       input("Native Reflection Cone Input")->link))
   {
     return features | KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE;
   }
@@ -2426,6 +2428,8 @@ void GlossyBsdfNode::compile(SVMCompiler &compiler)
                         .native_reflectivity = compiler.input_float("Native Reflectivity"),
                         .native_importance_threshold = compiler.input_float(
                             "Native Importance Threshold"),
+                        .native_reflection_cone_input = compiler.input_float(
+                            "Native Reflection Cone Input"),
                         .native_reflection_limit = native_reflection_limit,
                         .native_reflection_cone = native_reflection_cone,
                         .normal_offset = compiler.input_link("Normal"),
@@ -6720,6 +6724,10 @@ NODE_DEFINE(OutputNode)
   SOCKET_IN_FLOAT(native_specular_strength, "Native Specular Strength", 1.0f);
   SOCKET_IN_NORMAL(native_specular_normal, "Native Specular Normal", zero_float3());
   SOCKET_IN_COLOR(native_specular_tint, "Native Specular Tint", one_float3());
+  SOCKET_IN_VECTOR(
+      native_specular_smoothness, "Native Specular Smoothness", make_float3(-1.0f, -1.0f, 0.0f));
+  SOCKET_IN_VECTOR(
+      native_specular_weights, "Native Specular Weights", make_float3(-1.0f, -1.0f, 0.0f));
   SOCKET_IN_FLOAT(native_gather_selector, "Native Gather Selector", 0.0f);
 
   return type;
@@ -6733,9 +6741,19 @@ OutputNode::OutputNode() : ShaderNode(get_node_type())
 void OutputNode::compile(SVMCompiler &compiler)
 {
   if (compiler.output_type() == SHADER_TYPE_SURFACE) {
+    const ShaderInput *smoothness_in = input("Native Specular Smoothness");
+    const ShaderInput *weights_in = input("Native Specular Weights");
+    const bool has_smoothness = smoothness_in->link != nullptr ||
+                                smoothness_in->constant_folded_in ||
+                                get_native_specular_smoothness().x >= 0.0f ||
+                                get_native_specular_smoothness().y >= 0.0f;
+    const bool has_weights = weights_in->link != nullptr || weights_in->constant_folded_in ||
+                             get_native_specular_weights().x >= 0.0f ||
+                             get_native_specular_weights().y >= 0.0f;
     if (input("Native Specular Strength")->link || get_native_specular_strength() != 1.0f ||
         input("Native Specular Normal")->link || !is_zero(get_native_specular_normal()) ||
-        input("Native Specular Tint")->link || get_native_specular_tint() != one_float3())
+        input("Native Specular Tint")->link || get_native_specular_tint() != one_float3() ||
+        has_smoothness || has_weights)
     {
       compiler.add_node(
           this,
@@ -6744,6 +6762,9 @@ void OutputNode::compile(SVMCompiler &compiler)
               .strength = compiler.input_float("Native Specular Strength"),
               .normal = compiler.input_float3("Native Specular Normal"),
               .tint = compiler.input_float3("Native Specular Tint"),
+              .smoothness = compiler.input_float3("Native Specular Smoothness"),
+              .weights = compiler.input_float3("Native Specular Weights"),
+              .has_lobe = (has_smoothness ? 1U : 0U) | (has_weights ? 2U : 0U),
           });
     }
     const ShaderInput *selector = input("Native Gather Selector");

@@ -1064,6 +1064,8 @@ static void options_parse(const int argc, const char **argv)
       printf("Transparent BSDF: native_ray_importance\n");
       printf("Glossy BSDF: native_reflection_importance\n");
       printf("Glossy BSDF: native_reflection_cone\n");
+      printf("Shader: native_specular_lobe_inputs\n");
+      printf("Shader: native_reflection_cone_input\n");
     }
     exit(EXIT_SUCCESS);
   }
