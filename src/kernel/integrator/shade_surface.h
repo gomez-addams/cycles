@@ -1250,7 +1250,7 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
 #ifdef __LIGHT_LINKING__
     if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_LINKING) {
       INTEGRATOR_STATE_WRITE(state, path, mis_ray_object) = sd->object;
-      if ((label & LABEL_DIFFUSE) && kernel_data.integrator.native_receiver_diffuse_tangent > 0.0f) {
+      if (label & LABEL_DIFFUSE) {
         /* Diffuse scattering starts a new illumination choice at this receiver. */
         INTEGRATOR_STATE_WRITE(state, path, glossy_path_light_set) = -1;
       }
