@@ -1544,6 +1544,7 @@ enum NativeFogFlag : uint {
   NATIVE_MIST_EVOLVING = (1u << 8),
   NATIVE_VOLUME_CLOUDS = (1u << 9),
   NATIVE_CLOSED_SPHERE = (1u << 10),
+  NATIVE_MIST_ATTACHED = (1u << 11),
 };
 /* Native Fog reflection records store ambient RGB, direct RGB, then positional tint RGB. */
 enum NativeFogReflectionLayout : uint {

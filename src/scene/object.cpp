@@ -937,7 +937,13 @@ static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene
   }
   for (const Object *object : scene->objects) {
     if (object->native_bounded_mist) {
-      data_size += object->native_bounded_mist->mist.size();
+      const Scene::NativeGlobalVolume &entry = *object->native_bounded_mist;
+      data_size += entry.mist.size();
+      if (!is_zero(entry.fog_ambient) || !is_zero(entry.fog_direct) ||
+          !is_zero(entry.fog_positional_tint))
+      {
+        data_size += NATIVE_FOG_REFLECTION_SIZE;
+      }
     }
   }
   for (const Scene::NativeGlobalVolume &entry : scene->native_global_volumes) {
@@ -1055,8 +1061,17 @@ static void device_update_native_volumes(DeviceScene *dscene, const Scene *scene
       const Scene::NativeGlobalVolume &entry = *object->native_bounded_mist;
       volumes[volume_index] = entry.volume;
       volumes[volume_index].native_mist.offset = offset;
+      volumes[volume_index].native_fog_reflection_offset = NATIVE_FOG_NO_REFLECTION;
       std::copy(entry.mist.begin(), entry.mist.end(), data + offset);
       offset += entry.mist.size();
+      if (!is_zero(entry.fog_ambient) || !is_zero(entry.fog_direct) ||
+          !is_zero(entry.fog_positional_tint))
+      {
+        volumes[volume_index].native_fog_reflection_offset = offset;
+        write_rgb(entry.fog_ambient);
+        write_rgb(entry.fog_direct);
+        write_rgb(entry.fog_positional_tint);
+      }
       volume_index++;
     }
     dscene->native_global_volumes.copy_to_device();

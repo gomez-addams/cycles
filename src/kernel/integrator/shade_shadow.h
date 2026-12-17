@@ -182,8 +182,14 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
             kg, &ray, start, isect.t - start, 0.0f);
       }
       else {
-        /* The inherited medium shades the span even if its boundary does not cast shadows. */
-        const VolumeStack medium = volume_stack_read<true>(state, 0);
+        /* The inherited LIFO medium shades the span even if its boundary does not cast shadows. */
+        int top = 0;
+        while (top + 1 < kernel_data.volume_stack_size &&
+               volume_stack_read<true>(state, top + 1).shader != SHADER_NONE)
+        {
+          top++;
+        }
+        const VolumeStack medium = volume_stack_read<true>(state, top);
         const ccl_global KernelObject &volume = kernel_data_fetch(objects, medium.object);
         transmission = native_object_volume_transmission<false>(
             kg, volume, &ray, start, isect.t - start);
@@ -193,6 +199,11 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
           !native_shadow_through_transmit(kg, state, transmission.color))
       {
         return TRANSPARENT_SHADOW_EVAL_OPAQUE;
+      }
+      if ((shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME) &&
+          (object.native_fog_flags & NATIVE_FOG_SURFACE_STACK))
+      {
+        volume_stack_enter_exit<true>(kg, state, shadow_sd);
       }
     }
     /* Ordinary native transparent shadow hits retain their incoming medium. */

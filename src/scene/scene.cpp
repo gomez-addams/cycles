@@ -656,9 +656,7 @@ void Scene::update_kernel_features()
     if (object->native_cap) {
       kernel_features |= KERNEL_FEATURE_NATIVE_CAP_MINIMUM;
     }
-    if (object->native_bounded_mist &&
-        (object->native_bounded_mist->volume.native_fog_flags & NATIVE_VOLUME_CLOUDS))
-    {
+    if (object->native_bounded_mist) {
       has_clouds = true;
     }
     if (object->get_native_fog_density() >= 0.0f) {

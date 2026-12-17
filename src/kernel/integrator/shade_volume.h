@@ -2971,14 +2971,15 @@ ccl_device_inline VolumeIntegrateEvent integrate_native_fog(
                            !path_state_native_raydiosity_probe_primary(kg, flag);
   float3 reflection = zero_float3();
   ccl_private float3 *reflection_output = reflect_fog ? &reflection : nullptr;
+  float sampled_mist_gain = 0.0f;
   NativeFogTransmission transmission = native_fog_transmission<false>(
-      kg, state, ray, start, reflection_output);
+      kg, state, ray, start, reflection_output, &sampled_mist_gain);
   const bool global_volumes = kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME;
   const float previous_distance = global_volumes ?
                                       INTEGRATOR_STATE(state, path, native_global_volume_distance) :
                                       0.0f;
   if (reflect_fog && (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SAMPLED)) {
-    native_fog_start_samples(kg, state, ray, start, previous_distance);
+    native_fog_start_samples(kg, state, ray, start, previous_distance, sampled_mist_gain);
   }
   float global_scalar = 1.0f;
   if (global_volumes) {

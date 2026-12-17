@@ -29,6 +29,13 @@ ccl_device_inline NativeFogSampleVolume native_fog_sample_volume(KernelGlobals k
     const VolumeStack entry = volume_stack_read<shadow>(state, index);
     if (entry.shader != SHADER_NONE && entry.object != OBJECT_NONE) {
       const ccl_global KernelObject &object = kernel_data_fetch(objects, entry.object);
+      if ((object.native_fog_flags & (NATIVE_VOLUME_MIST | NATIVE_FOG_SAMPLED)) ==
+          (NATIVE_VOLUME_MIST | NATIVE_FOG_SAMPLED))
+      {
+        const ccl_global KernelNativeGlobalVolume &mist = kernel_data_fetch(
+            native_global_volumes, object.native_mist.index);
+        return {mist.native_fog_reflection_offset, mist.native_mist.density, mist.native_fog_flags, span};
+      }
       return {object.native_fog_reflection_offset,
               object.native_fog.density,
               object.native_fog_flags,
@@ -60,7 +67,8 @@ ccl_device_inline void native_fog_start_samples(KernelGlobals kg,
                                               IntegratorState state,
                                               const ccl_private Ray *ray,
                                               const float start,
-                                              const float previous_depth)
+                                              const float previous_depth,
+                                              const float sampled_mist_gain)
 {
   const float span = ray->tmax - start;
   if (span <= 1.0e-5f) {
@@ -116,6 +124,7 @@ ccl_device_inline void native_fog_start_samples(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(shadow, shadow_path, native_fog_sample_throughput) = INTEGRATOR_STATE(
       state, path, throughput);
   INTEGRATOR_STATE_WRITE(shadow, shadow_path, native_fog_sample_span) = span;
+  INTEGRATOR_STATE_WRITE(shadow, shadow_path, native_fog_sample_mist_gain) = sampled_mist_gain;
   INTEGRATOR_STATE_WRITE(shadow, shadow_path, native_fog_sample_remaining) = span;
   INTEGRATOR_STATE_WRITE(shadow, shadow_path, native_fog_sample_initial_step) = step;
   INTEGRATOR_STATE_WRITE(shadow, shadow_path, native_fog_sample_step) = step;
@@ -412,7 +421,12 @@ ccl_device_inline void native_fog_advance_samples(KernelGlobals kg,
     }
     const float3 tint = native_fog_reflection_rgb(
         kg, volume.reflection_offset + NATIVE_FOG_POSITIONAL_TINT_OFFSET);
-    const float gain = native_fog_sample_gain(volume);
+    const float gain = (volume.flags & NATIVE_VOLUME_MIST) ?
+                           INTEGRATOR_STATE(state, shadow_path, native_fog_sample_mist_gain) :
+                           native_fog_sample_gain(volume);
+    if ((volume.flags & NATIVE_VOLUME_MIST) && gain == 0.0f) {
+      continue;
+    }
     const float3 direct = native_fog_reflection_rgb(kg,
                                                    volume.reflection_offset + NATIVE_FOG_DIRECT_OFFSET);
     for (;;) {

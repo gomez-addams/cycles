@@ -33,6 +33,7 @@ KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_fog_sample_coefficient, 
 KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, native_fog_sample_throughput, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_shadow_threshold, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_span, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
+KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_mist_gain, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_remaining, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_step, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 KERNEL_STRUCT_MEMBER(shadow_path, float, native_fog_sample_initial_step, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)

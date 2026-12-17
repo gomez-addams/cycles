@@ -1060,6 +1060,10 @@ static void options_parse(const int argc, const char **argv)
       printf("XML: native_mixed_volumes\n");
     printf("XML: native_bounded_mist\n");
     printf("XML: native_bounded_clouds\n");
+      printf("XML: native_multiple_bounded_volumes\n");
+      printf("XML: native_bounded_mist_attached\n");
+      printf("XML: native_bounded_mist_reflection\n");
+      printf("XML: native_bounded_mist_sampled\n");
       printf("Output: cycles_field_input_v3_straight\n");
       printf("Refraction BSDF: allow_same_side_transmission\n");
       printf("Transparent BSDF: native_ray_importance\n");

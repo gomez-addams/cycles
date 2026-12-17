@@ -1868,18 +1868,22 @@ static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node, cons
   if (node.first_child()) {
     throw std::invalid_argument("Native Mist descriptor cannot contain child nodes.");
   }
+  const bool bounded_mist = !clouds && string_iequals(node.name(), "native_bounded_mist");
   for (const xml_attribute attr : node.attributes()) {
     const string name = attr.name();
+    const bool matrix_attr = name.size() == 3 && name[0] == 'm' && name[1] >= '0' &&
+                             name[1] <= '2' && name[2] >= '0' && name[2] <= '2';
     if (name != "density" && name != "color" && name != "size" && name != "detail" &&
         name != "speed" && name != "seed" && name != "evolving" && name != "time" &&
         name != "min_depth" && name != "max_depth" && name != "cast_shadows" && name != "tables" &&
         !((name == "ambient" || name == "direct" || name == "positional_tint") &&
-          string_iequals(node.name(), "native_global_mist")) &&
+          (string_iequals(node.name(), "native_global_mist") || bounded_mist || clouds)) &&
+        !((bounded_mist || clouds) && (name == "origin" || matrix_attr)) &&
+        !(bounded_mist && name == "sampled") &&
         !(clouds && (name == "intensity" || name == "coverage" || name == "hard_edge" ||
                      name == "transmission" || name == "resolution" || name == "center" ||
-                     name == "radii" || name == "distance" || name == "origin" ||
-                     (name.size() == 3 && name[0] == 'm' && name[1] >= '0' && name[1] <= '2' &&
-                      name[2] >= '0' && name[2] <= '2'))))
+                     name == "radii" || name == "distance" || name == "min_density" ||
+                     name == "max_density" || name == "high_color" || name == "low_color")))
     {
       throw std::invalid_argument("Unsupported native global Mist attribute: " + name);
     }
@@ -1928,7 +1932,7 @@ static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node, cons
     throw std::invalid_argument("Native global Mist density is out of range.");
   }
 
-  entry.mist.resize(NATIVE_MIST_DATA_SIZE + (clouds ? 24 : 0));
+  entry.mist.resize(NATIVE_MIST_DATA_SIZE + (clouds ? 32 : 0));
   entry.mist[0] = color.x;
   entry.mist[1] = color.y;
   entry.mist[2] = color.z;
@@ -1993,6 +1997,58 @@ static Scene::NativeGlobalVolume xml_parse_native_mist(const xml_node node, cons
         const string name = string_printf("m%d%d", row, column);
         entry.mist[NATIVE_MIST_DATA_SIZE + 15 + row * 3 + column] =
             xml_native_mist_float(node.attribute(name.c_str()));
+      }
+    }
+    const auto min_density_attr = node.attribute("min_density");
+    const auto max_density_attr = node.attribute("max_density");
+    const auto high_color_attr = node.attribute("high_color");
+    const auto low_color_attr = node.attribute("low_color");
+    const float min_density = min_density_attr ? xml_native_mist_float(min_density_attr) : 0.0f;
+    const float max_density = max_density_attr ? xml_native_mist_float(max_density_attr) : 1.0f;
+    const float3 high_color = high_color_attr ?
+                                  xml_read_native_fog_vector(
+                                      high_color_attr, false, "Invalid native Clouds reflected color.") :
+                                  zero_float3();
+    const float3 low_color = low_color_attr ?
+                                 xml_read_native_fog_vector(
+                                     low_color_attr, false, "Invalid native Clouds reflected color.") :
+                                 zero_float3();
+    entry.mist[NATIVE_MIST_DATA_SIZE + 24] = min_density;
+    entry.mist[NATIVE_MIST_DATA_SIZE + 25] = max_density;
+    entry.mist[NATIVE_MIST_DATA_SIZE + 26] = high_color.x;
+    entry.mist[NATIVE_MIST_DATA_SIZE + 27] = high_color.y;
+    entry.mist[NATIVE_MIST_DATA_SIZE + 28] = high_color.z;
+    entry.mist[NATIVE_MIST_DATA_SIZE + 29] = low_color.x;
+    entry.mist[NATIVE_MIST_DATA_SIZE + 30] = low_color.y;
+    entry.mist[NATIVE_MIST_DATA_SIZE + 31] = low_color.z;
+  }
+  else if (bounded_mist) {
+    bool any_attach = bool(node.attribute("origin"));
+    bool all_attach = any_attach;
+    for (int row = 0; row < 3; row++) {
+      for (int column = 0; column < 3; column++) {
+        const bool present = bool(node.attribute(string_printf("m%d%d", row, column).c_str()));
+        any_attach = any_attach || present;
+        all_attach = all_attach && present;
+      }
+    }
+    if (any_attach) {
+      if (!all_attach) {
+        throw std::invalid_argument("Attached native bounded Mist requires origin and m00..m22.");
+      }
+      const float3 origin = xml_read_native_fog_vector(
+          node.attribute("origin"), true, "Invalid native Mist origin.");
+      volume.native_fog_flags |= NATIVE_MIST_ATTACHED;
+      entry.mist.resize(NATIVE_MIST_DATA_SIZE + 12);
+      entry.mist[NATIVE_MIST_DATA_SIZE] = origin.x;
+      entry.mist[NATIVE_MIST_DATA_SIZE + 1] = origin.y;
+      entry.mist[NATIVE_MIST_DATA_SIZE + 2] = origin.z;
+      for (int row = 0; row < 3; row++) {
+        for (int column = 0; column < 3; column++) {
+          const string name = string_printf("m%d%d", row, column);
+          entry.mist[NATIVE_MIST_DATA_SIZE + 3 + row * 3 + column] =
+              xml_native_mist_float(node.attribute(name.c_str()));
+        }
       }
     }
   }
@@ -2193,6 +2249,20 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
     auto entry = xml_parse_native_mist(mist, clouds);
     if (entry.volume.min_depth != 0.0f || entry.volume.max_depth != FLT_MAX) {
       throw std::invalid_argument("Native bounded Mist currently requires unrestricted depth.");
+    }
+    entry.fog_ambient = xml_read_native_fog_reflection(mist.attribute("ambient"), false);
+    entry.fog_direct = xml_read_native_fog_reflection(mist.attribute("direct"), true);
+    entry.fog_positional_tint = xml_read_native_fog_reflection(mist.attribute("positional_tint"), true);
+    const auto sampled_attr = mist.attribute("sampled");
+    if (sampled_attr && xml_read_native_fog_bool(sampled_attr)) {
+      if (!surface_stack || entry.volume.native_mist.density <= 0.0f ||
+          (is_zero(entry.fog_direct) && is_zero(entry.fog_positional_tint)))
+      {
+        throw std::invalid_argument(
+            "Sampled native bounded Mist requires a volume-only boundary, density and direct light.");
+      }
+      entry.volume.native_fog_flags |= NATIVE_FOG_SAMPLED;
+      object->set_native_fog_sampled(true);
     }
     object->native_bounded_mist = make_unique<Scene::NativeGlobalVolume>(std::move(entry));
     object->set_native_fog_density(0.0f);
@@ -2588,32 +2658,56 @@ static void xml_validate_native_fog_scene(const Scene *scene,
                                           const bool has_field_input)
 {
   const bool global = !scene->native_global_volumes.empty();
-  const Object *fog = nullptr;
+  vector<const Object *> fog_objects;
   for (const Object *object : scene->objects) {
     if (object->get_native_fog_density() >= 0.0f) {
-      if (fog != nullptr) {
-        throw std::invalid_argument("Native Fog currently supports one bounded Fog object per scene.");
-      }
-      fog = object;
+      fog_objects.push_back(object);
     }
   }
-  const bool sampled = (fog && fog->get_native_fog_sampled()) ||
+  const bool bounded_sampled = std::any_of(
+      fog_objects.begin(), fog_objects.end(), [](const Object *ob) {
+        return ob->get_native_fog_sampled();
+      });
+  const auto sampled_mist_count = std::count_if(
+      fog_objects.begin(), fog_objects.end(), [](const Object *fog) {
+        return fog->native_bounded_mist &&
+               (fog->native_bounded_mist->volume.native_fog_flags & NATIVE_FOG_SAMPLED);
+      });
+  const bool sampled_mist = sampled_mist_count == 1;
+  if (sampled_mist) {
+    if (global ||
+        std::any_of(fog_objects.begin(), fog_objects.end(), [](const Object *fog) {
+          return !fog->native_bounded_mist ||
+                 !(fog->native_bounded_mist->volume.native_fog_flags &
+                   (NATIVE_FOG_SAMPLED | NATIVE_VOLUME_CLOUDS));
+        }))
+    {
+      throw std::invalid_argument(
+          "Sampled native bounded Mist supports only additional bounded Clouds.");
+    }
+  }
+  else if (bounded_sampled && fog_objects.size() > 1) {
+    throw std::invalid_argument("Sampled native Fog currently supports one bounded Fog object per scene.");
+  }
+  const bool sampled = bounded_sampled ||
                        std::any_of(scene->native_global_volumes.begin(),
                                    scene->native_global_volumes.end(),
                                    [](const Scene::NativeGlobalVolume &volume) {
                                      return volume.volume.native_fog_flags & NATIVE_FOG_SAMPLED;
                                    });
-  if (fog && fog->native_bounded_mist) {
-    if (fog->get_native_shadow_two_sided() == 1) {
-      throw std::invalid_argument("Native bounded Mist requires a one-sided boundary.");
-    }
-    if (sampled) {
-      throw std::invalid_argument("Native bounded Mist cannot be combined with sampled Fog.");
-    }
-    const bool casts = (fog->native_bounded_mist->volume.native_fog_flags &
-                        NATIVE_VOLUME_CAST_SHADOWS) != 0;
-    if (casts != ((fog->get_visibility() & PATH_RAY_VISIBILITY_SHADOW) != 0)) {
-      throw std::invalid_argument("Native bounded Mist shadow visibility must match its boundary.");
+  for (const Object *fog : fog_objects) {
+    if (fog->native_bounded_mist) {
+      if (fog->get_native_shadow_two_sided() == 1) {
+        throw std::invalid_argument("Native bounded Mist requires a one-sided boundary.");
+      }
+      if (sampled && !sampled_mist) {
+        throw std::invalid_argument("Native bounded Mist cannot be combined with sampled Fog.");
+      }
+      const bool casts = (fog->native_bounded_mist->volume.native_fog_flags &
+                          NATIVE_VOLUME_CAST_SHADOWS) != 0;
+      if (casts != ((fog->get_visibility() & PATH_RAY_VISIBILITY_SHADOW) != 0)) {
+        throw std::invalid_argument("Native bounded Mist shadow visibility must match its boundary.");
+      }
     }
   }
   if (sampled && scene->native_fog_sampling.max_steps == 0.0f) {
@@ -2631,10 +2725,12 @@ static void xml_validate_native_fog_scene(const Scene *scene,
       }
     }
   }
-  if (fog && global && fog->get_native_fog_surface_stack()) {
-    throw std::invalid_argument("Native mixed volumes require the refraction-off boundary mode.");
+  for (const Object *fog : fog_objects) {
+    if (global && fog->get_native_fog_surface_stack()) {
+      throw std::invalid_argument("Native mixed volumes require the refraction-off boundary mode.");
+    }
   }
-  if (!fog && !global) {
+  if (fog_objects.empty() && !global) {
     if (native_fog_transparent_film) {
       throw std::invalid_argument("Native Fog transparent film requires a native Fog object.");
     }
@@ -2664,15 +2760,14 @@ static void xml_validate_native_fog_scene(const Scene *scene,
   if (scene->camera->get_aperturesize() > 0.0f) {
     throw std::invalid_argument("Native Fog does not support depth of field.");
   }
-  const Geometry *boundary = nullptr;
-  if (fog) {
+  for (const Object *fog : fog_objects) {
     const uint visibility = fog->get_visibility() & PATH_RAY_VISIBILITY_ALL;
     if (visibility != PATH_RAY_VISIBILITY_ALL &&
         visibility != (PATH_RAY_VISIBILITY_ALL & ~PATH_RAY_VISIBILITY_SHADOW))
     {
       throw std::invalid_argument("Native Fog requires full forward visibility and paired shadow visibility.");
     }
-    boundary = fog->get_geometry();
+    const Geometry *boundary = fog->get_geometry();
     if (boundary == nullptr || !boundary->is_mesh() || boundary->get_used_shaders().size() != 1 ||
         !fog->get_motion().empty())
     {
@@ -2693,10 +2788,10 @@ static void xml_validate_native_fog_scene(const Scene *scene,
     if (object->get_use_holdout() || object->get_is_shadow_catcher()) {
       throw std::invalid_argument("Native Fog cannot be mixed with holdouts or shadow catchers.");
     }
-    const Geometry *geometry = object->get_geometry();
-    if (geometry == boundary) {
+    if (object->get_native_fog_density() >= 0.0f) {
       continue;
     }
+    const Geometry *geometry = object->get_geometry();
     if (geometry->is_light()) {
       const Light *light = static_cast<const Light *>(geometry);
       if (global_shadows && light->get_is_enabled() && light->get_cast_shadow() &&
