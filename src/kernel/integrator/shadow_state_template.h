@@ -5,6 +5,7 @@
 /********************************* Shadow Path State **************************/
 
 KERNEL_STRUCT_BEGIN(shadow_path)
+KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_shadow_media, KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA)
 /* Base, tangent and segment start relative to the current ray origin. */
 KERNEL_STRUCT_MEMBER(shadow_path, packed_float3, native_texture_cone, KERNEL_FEATURE_NATIVE_TEXTURE_CONE)
 /* A negative world spot marks a shadow path with no surface receiver. */

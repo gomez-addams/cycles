@@ -66,6 +66,7 @@ class Integrator : public Node {
   NODE_SOCKET_API(bool, use_native_light_receiver)
   NODE_SOCKET_API(bool, use_native_projected_mirrors)
   NODE_SOCKET_API(bool, use_native_mapped_mirror)
+  NODE_SOCKET_API(bool, use_native_dynamic_media)
   NODE_SOCKET_API(bool, use_native_projected_dielectrics)
   NODE_SOCKET_API(bool, use_native_caustics_shadows)
   NODE_SOCKET_API(float, native_mapped_dielectric_opacity_threshold)

@@ -996,6 +996,7 @@ static void options_parse(const int argc, const char **argv)
     printf("Shader node: native_light_receiver\n");
     printf("Shader node: native_disk_light_receiver\n");
     printf("Integrator: native_receiver_diffuse_tangent\n");
+    printf("Shader node: native_indirect_color\n");
     printf("Integrator: native_receiver_reflection_cone\n");
     printf("Integrator: native_receiver_cone_diameter\n");
     printf("Integrator: native_mapped_mirror\n");
@@ -1044,6 +1045,8 @@ static void options_parse(const int argc, const char **argv)
       printf("XML: native_raydiosity_receiver\n");
       printf("XML: native_surface_transmission\n");
       printf("Integrator: native_surface_recursion_limit\n");
+      printf("Integrator: native_dynamic_importance\n");
+      printf("Integrator: native_dynamic_media\n");
       printf("Integrator: native_shadow_recursion_limit\n");
       printf("Integrator: native_fog_disable_indirect\n");
       printf("Integrator: native_balanced_suns\n");

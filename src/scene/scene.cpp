@@ -627,6 +627,10 @@ void Scene::update_kernel_features()
                          KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE;
     }
   }
+  if (integrator->get_use_native_dynamic_media()) {
+    kernel_features |= KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA |
+                       KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE;
+  }
   if (integrator->get_native_balanced_suns()) {
     kernel_features |= KERNEL_FEATURE_NATIVE_BALANCED_SUNS;
   }

@@ -466,7 +466,25 @@ ccl_device
 
       const Spectrum weight = closure_weight * mix_weight;
       const float roughness = stack_load(stack, bsdf_data.roughness);
-      if (diffuse_roughness_is_almost_zero(roughness)) {
+      if (diffuse_roughness_is_almost_zero(roughness) && bsdf_data.native_indirect_cutoff >= 0.0f) {
+        const float3 response = stack_load(stack, bsdf_data.native_indirect_color);
+        const float cutoff = 3.0f * bsdf_data.native_indirect_cutoff;
+        const bool gather = response.x > 0.5f * cutoff || response.y > 0.325f * cutoff ||
+                            response.z > cutoff;
+        const Spectrum indirect = gather ? rgb_to_spectrum(response) * mix_weight : zero_spectrum();
+        /* Sample the union of the two lobes so even a black direct
+         * response can send a diffuse continuation. Keep its PDF stable. */
+        const int index = sd->num_closure;
+        bsdf_diffuse_setup(sd, N, max(weight, indirect));
+        if (sd->num_closure > index) {
+          ccl_private DiffuseBsdf *bsdf = (ccl_private DiffuseBsdf *)&sd->closure[index];
+          bsdf->weight = weight;
+          bsdf->indirect_weight = indirect;
+          bsdf->separate_indirect = true;
+          sd->runtime_flag |= SR_NATIVE_INDIRECT_COLOR;
+        }
+      }
+      else if (diffuse_roughness_is_almost_zero(roughness)) {
         bsdf_diffuse_setup(sd, N, weight);
       }
       else {
@@ -772,7 +790,8 @@ ccl_device
         else {
           sd->runtime_flag |= bsdf_microfacet_ggx_refraction_setup(
               bsdf, allow_same_side_transmission);
-          if (native_dielectric) {
+          if (native_dielectric || (bsdf_data.native_dielectric_medium == 4 &&
+                                    (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA))) {
             ccl_private NativeDielectric *dielectric = (ccl_private NativeDielectric *)
                 closure_alloc_extra(sd, sizeof(NativeDielectric));
             if (dielectric != nullptr) {

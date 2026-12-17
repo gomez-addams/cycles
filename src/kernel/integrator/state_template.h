@@ -17,6 +17,7 @@ KERNEL_STRUCT_MEMBER(path, float, native_ray_importance, KERNEL_FEATURE_NATIVE_T
 KERNEL_STRUCT_MEMBER(path, uint16_t, native_cone_bounce, KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE)
 /* Sixteen two-bit medium IDs. An empty stack selects the world IOR. */
 KERNEL_STRUCT_MEMBER(path, uint32_t, native_dielectric_media, KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS)
+KERNEL_STRUCT_MEMBER(path, uint8_t, native_medium_depth, KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA)
 /* The next ray starts at a projected dielectric hit. */
 KERNEL_STRUCT_MEMBER(path, uint8_t, native_cap_secondary, KERNEL_FEATURE_NATIVE_CAP_MINIMUM)
 KERNEL_STRUCT_MEMBER(path, int, native_cap_owner, KERNEL_FEATURE_NATIVE_CAP_OWNERS)
@@ -146,6 +147,10 @@ KERNEL_STRUCT_ARRAY_MEMBER(volume_stack, int, shader, KERNEL_FEATURE_VOLUME)
 KERNEL_STRUCT_END_ARRAY(volume_stack,
                         KERNEL_STRUCT_VOLUME_STACK_SIZE,
                         KERNEL_STRUCT_VOLUME_STACK_SIZE)
+
+KERNEL_STRUCT_BEGIN(native_media)
+KERNEL_STRUCT_ARRAY_MEMBER(native_media, float, ior, KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA)
+KERNEL_STRUCT_END_ARRAY(native_media, 16, 16)
 
 /************************************ Path Guiding *****************************/
 KERNEL_STRUCT_BEGIN(guiding)

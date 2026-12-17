@@ -139,6 +139,9 @@ enum NodeLightPath : uint {
   NODE_LP_native_light_receiver_position,
   NODE_LP_native_light_receiver_normal,
   NODE_LP_native_light_receiver_world_spot,
+  NODE_LP_native_medium_depth,
+  NODE_LP_native_medium_current,
+  NODE_LP_native_medium_previous,
 };
 
 enum NodeLightFalloff : uint {

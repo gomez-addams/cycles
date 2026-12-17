@@ -16,6 +16,8 @@ CCL_NAMESPACE_BEGIN
 
 struct DiffuseBsdf {
   SHADER_CLOSURE_BASE;
+  Spectrum indirect_weight;
+  bool separate_indirect;
 };
 
 static_assert(sizeof(ShaderClosure) >= sizeof(DiffuseBsdf), "DiffuseBsdf is too large!");
@@ -30,6 +32,7 @@ ccl_device void bsdf_diffuse_setup(ccl_private ShaderData *sd,
       sd, sizeof(DiffuseBsdf), weight);
   if (bsdf) {
     bsdf->N = N;
+    bsdf->separate_indirect = false;
     bsdf->type = CLOSURE_BSDF_DIFFUSE_ID;
     sd->runtime_flag |= (SR_BSDF | SR_BSDF_HAS_EVAL);
   }

@@ -2677,6 +2677,8 @@ void SheenBsdfNode::compile(OSLCompiler &compiler)
 NODE_DEFINE(DiffuseBsdfNode)
 {
   NodeType *type = NodeType::add("diffuse_bsdf", create, NodeType::SHADER);
+  SOCKET_IN_COLOR(native_indirect_color, "Native Indirect Color", zero_float3());
+  SOCKET_FLOAT(native_indirect_cutoff, "Native Indirect Cutoff", -1.0f);
 
   SOCKET_IN_COLOR(color, "Color", make_float3(0.8f, 0.8f, 0.8f));
   SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
@@ -2696,7 +2698,9 @@ DiffuseBsdfNode::DiffuseBsdfNode() : BsdfNode(get_node_type())
 void DiffuseBsdfNode::compile(SVMCompiler &compiler)
 {
   BsdfNode::compile(compiler,
-                    SVMNodeDiffuseBsdfData{.color = compiler.input_float3("Color"),
+                    SVMNodeDiffuseBsdfData{.native_indirect_color = compiler.input_float3("Native Indirect Color"),
+                                           .native_indirect_cutoff = native_indirect_cutoff,
+                                           .color = compiler.input_float3("Color"),
                                            .roughness = compiler.input_float("Roughness"),
                                            .normal_offset = compiler.input_link("Normal")});
 }
@@ -4526,6 +4530,9 @@ NODE_DEFINE(LightPathNode)
   SOCKET_OUT_VECTOR(native_light_receiver_position, "Native Light Receiver Position");
   SOCKET_OUT_VECTOR(native_light_receiver_normal, "Native Light Receiver Normal");
   SOCKET_OUT_FLOAT(native_light_receiver_world_spot, "Native Light Receiver World Spot");
+  SOCKET_OUT_FLOAT(native_medium_depth, "Native Medium Depth");
+  SOCKET_OUT_FLOAT(native_medium_current, "Native Medium Current");
+  SOCKET_OUT_FLOAT(native_medium_previous, "Native Medium Previous");
   SOCKET_OUT_FLOAT(ray_depth, "Ray Depth");
   SOCKET_OUT_FLOAT(diffuse_depth, "Diffuse Depth");
   SOCKET_OUT_FLOAT(glossy_depth, "Glossy Depth");
@@ -4545,6 +4552,15 @@ LightPathNode::LightPathNode() : ShaderNode(get_node_type())
 void LightPathNode::compile(SVMCompiler &compiler)
 {
   ShaderOutput *out;
+  const auto medium = [&](const char *name, const NodeLightPath type) {
+    if (!output(name)->links.empty()) {
+      compiler.add_node(this, NODE_LIGHT_PATH,
+                        SVMNodeLightPath{.path_type = type, .out_offset = compiler.output(name)});
+    }
+  };
+  medium("Native Medium Depth", NODE_LP_native_medium_depth);
+  medium("Native Medium Current", NODE_LP_native_medium_current);
+  medium("Native Medium Previous", NODE_LP_native_medium_previous);
 
   out = output("Is Camera Ray");
   if (!out->links.empty()) {

@@ -904,6 +904,21 @@ ccl_device_inline int integrate_surface_mapped_mirror(KernelGlobals kg,
   return LABEL_NONE;
 }
 
+ccl_device_inline bool native_medium_cross(IntegratorState state, const bool exit, const float ior)
+{
+  const int depth = INTEGRATOR_STATE(state, path, native_medium_depth);
+  if (exit) {
+    INTEGRATOR_STATE_WRITE(state, path, native_medium_depth) = max(depth - 1, 0);
+    return true;
+  }
+  if (depth == 16 || !(ior >= 1.0e-5f && ior <= 1.0e5f)) {
+    return false;
+  }
+  INTEGRATOR_STATE_ARRAY_WRITE(state, native_media, depth, ior) = ior;
+  INTEGRATOR_STATE_WRITE(state, path, native_medium_depth) = depth + 1;
+  return true;
+}
+
 ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
     KernelGlobals kg,
     IntegratorState state,
@@ -1050,7 +1065,46 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
     unguided_bsdf_pdf = bsdf_pdf;
   }
 
+  /* A bent continuation consumes the same native budget as a transparent
+   * sheet. At the limit sample the world in the unchanged incident direction. */
+  if (native_at_limit && (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA) &&
+      (label & LABEL_TRANSMIT) && !(label & LABEL_TRANSPARENT))
+  {
+    INTEGRATOR_STATE_WRITE(state, path, throughput) *= bsdf_eval_sum(&bsdf_eval) / bsdf_pdf;
+    return LABEL_NATIVE_BACKGROUND_FALLBACK;
+  }
   float native_reflected_importance = -1.0f;
+  if ((label & LABEL_TRANSMIT) && (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA) &&
+      sd->object != OBJECT_NONE &&
+      (kernel_data_fetch(objects, sd->object).native_fog_flags & NATIVE_MEDIUM_BOUNDARY))
+  {
+    const int depth = INTEGRATOR_STATE(state, path, native_medium_depth);
+    const float current = depth == 0 ? kernel_data.integrator.native_dielectric_ior.x :
+                                       INTEGRATOR_STATE_ARRAY(state, native_media, depth - 1, ior);
+    const bool exit = (sd->runtime_flag & SR_BACKFACING) != 0;
+    float ior = current;
+    if (sc->type == CLOSURE_BSDF_MICROFACET_GGX_REFRACTION_ID &&
+        (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE)) {
+      const ccl_private MicrofacetBsdf *glass = (const ccl_private MicrofacetBsdf *)sc;
+      const float importance = INTEGRATOR_STATE(state, path, native_ray_importance);
+      if (glass->fresnel_type == MicrofacetFresnel::NONE && glass->fresnel && importance >= 0.0f) {
+        const ccl_private NativeDielectric *control = (const ccl_private NativeDielectric *)glass->fresnel;
+        native_reflected_importance = importance * control->transparency * 0.95f;
+        if (native_reflected_importance < control->threshold) {
+          return LABEL_NONE;
+        }
+      }
+    }
+    if (!exit && sc->type == CLOSURE_BSDF_MICROFACET_GGX_REFRACTION_ID) {
+      /* The SVM input for an entering ray is the material index divided by
+       * the current medium. Undo that division to store the actual index. */
+      ior *= ((const ccl_private MicrofacetBsdf *)sc)->ior;
+    }
+    if (!native_medium_cross(state, exit, ior)) {
+      return LABEL_NONE;
+    }
+  }
+
   bool cone_reflection = false;
   bool projected_mirror = false;
   if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE) &&
@@ -1552,8 +1606,10 @@ ccl_device int integrate_surface(KernelGlobals kg,
     const bool native_surface_budget =
         native_limit >= 0 && sd.object != OBJECT_NONE &&
         kernel_data_fetch(objects, sd.object).native_surface_transmission >= 0.0f;
+    const int bent = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA) ?
+                         INTEGRATOR_STATE(state, path, transmission_bounce) : 0;
     const bool native_at_limit = native_surface_budget &&
-                                 path_state_native_surface_recursion(state) >= native_limit;
+                                 path_state_native_surface_recursion(state) + bent >= native_limit;
 #ifdef __SUBSURFACE__
     /* Can skip shader evaluation for BSSRDF exit point without bump mapping. */
     if (!(path_flag & PATH_RAY_SUBSURFACE) || ((sd.shader_flag & SD_HAS_BSSRDF_BUMP)))
@@ -1661,6 +1717,16 @@ ccl_device int integrate_surface(KernelGlobals kg,
 #endif
 
     PROFILING_EVENT(PROFILING_SHADE_SURFACE_INDIRECT_LIGHT);
+    if (sd.runtime_flag & SR_NATIVE_INDIRECT_COLOR) {
+      for (int i = 0; i < sd.num_closure; ++i) {
+        if (sd.closure[i].type == CLOSURE_BSDF_DIFFUSE_ID) {
+          ccl_private DiffuseBsdf *bsdf = (ccl_private DiffuseBsdf *)&sd.closure[i];
+          if (bsdf->separate_indirect) {
+            bsdf->weight = bsdf->indirect_weight;
+          }
+        }
+      }
+    }
     if (native_raydiosity_probe) {
       /* Continue through straight transmission only. The child still had a direct-light
        * evaluation on this surface, including opaque hits. */
@@ -1703,6 +1769,19 @@ ccl_device int integrate_surface(KernelGlobals kg,
                                 !(kernel_data_fetch(objects, sd.object).native_fog_flags &
                                   NATIVE_FOG_SURFACE_STACK);
     if (!keep_fog_stack) {
+      if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA) &&
+          (sd.shader_flag & SD_HAS_ONLY_VOLUME) && sd.object != OBJECT_NONE &&
+          (kernel_data_fetch(objects, sd.object).native_fog_flags & NATIVE_FOG_SURFACE_STACK))
+      {
+        /* A volume-only boundary inherits the incoming index, even within glass. */
+        const int depth = INTEGRATOR_STATE(state, path, native_medium_depth);
+        const float ior = depth == 0 ? kernel_data.integrator.native_dielectric_ior.x :
+                                         INTEGRATOR_STATE_ARRAY(state, native_media, depth - 1, ior);
+        const bool exit = (sd.runtime_flag & SR_BACKFACING) != 0;
+        if (!native_medium_cross(state, exit, ior)) {
+          return LABEL_NONE;
+        }
+      }
       volume_stack_enter_exit<false>(kg, state, &sd);
     }
   }

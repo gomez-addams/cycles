@@ -42,6 +42,16 @@ ccl_device_forceinline void integrator_shadow_init_native_recursion(
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_fog_sample_status) =
         NATIVE_FOG_SAMPLE_INACTIVE;
   }
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA) {
+    const int depth = INTEGRATOR_STATE(state, path, native_medium_depth);
+    const float world = kernel_data.integrator.native_dielectric_ior.x;
+    const float current = depth < 1 ? 1.0f :
+        INTEGRATOR_STATE_ARRAY(state, native_media, depth - 1, ior) / world;
+    const float previous = depth < 2 ? 1.0f :
+        INTEGRATOR_STATE_ARRAY(state, native_media, depth - 2, ior) / world;
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_shadow_media) =
+        make_float3(current, previous, float(depth));
+  }
   const int saved_limit = kernel_data.integrator.native_surface_recursion_limit;
   if (saved_limit >= 0) {
     const int limit = max(saved_limit, 32);

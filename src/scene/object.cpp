@@ -125,6 +125,7 @@ NODE_DEFINE(Object)
                 int,
                 SocketType::INT,
                 SocketType::INTERNAL);
+  SOCKET_BOOLEAN(native_medium_boundary, "Native Medium Boundary", false);
   SOCKET_DEFINE(native_surface_transmission,
                 "Native Surface Transmission",
                 -1.0f,
@@ -630,6 +631,7 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
   kobject.native_fog_flags = (ob->native_fog_logarithmic ? NATIVE_FOG_LOGARITHMIC : 0) |
                              (ob->native_fog_sampled ? NATIVE_FOG_SAMPLED : 0) |
                              (ob->native_fog_surface_stack ? NATIVE_FOG_SURFACE_STACK : 0) |
+                             (ob->native_medium_boundary ? NATIVE_MEDIUM_BOUNDARY : 0) |
                              (ob->native_shadow_two_sided == 1 ? NATIVE_SHADOW_TWO_SIDED : 0) |
                              (ob->is_closed_sphere ? NATIVE_CLOSED_SPHERE : 0) |
                              (ob->native_raydiosity_receiver ? NATIVE_RAYDIOSITY_RECEIVER : 0);

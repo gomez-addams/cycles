@@ -74,6 +74,9 @@ ccl_device_inline void path_state_init_integrator(KernelGlobals kg,
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_PROJECTED_DIELECTRICS) {
     INTEGRATOR_STATE_WRITE(state, path, native_dielectric_media) = 0u;
   }
+  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA) {
+    INTEGRATOR_STATE_WRITE(state, path, native_medium_depth) = 0;
+  }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_MINIMUM) {
     INTEGRATOR_STATE_WRITE(state, path, native_cap_secondary) = 0;
   }

@@ -84,6 +84,7 @@ class Object : public Node {
   NODE_SOCKET_API(bool, native_receive_shadows)
   /* -1 when no native scalar surface transmission was authored. */
   NODE_SOCKET_API(float, native_surface_transmission)
+  NODE_SOCKET_API(bool, native_medium_boundary)
 
   NODE_SOCKET_API(ustring, lightgroup)
   NODE_SOCKET_API(uint, receiver_light_set)

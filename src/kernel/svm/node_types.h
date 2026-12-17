@@ -1087,6 +1087,8 @@ static_assert(sizeof(SVMNodeTransparentBsdfData) % sizeof(uint) == 0);
 
 /* Diffuse BSDF. */
 struct SVMNodeDiffuseBsdfData {
+  SVMInputFloat3 native_indirect_color;
+  float native_indirect_cutoff;
   SVMInputFloat3 color;
   SVMInputFloat roughness;
   SVMStackOffset normal_offset;

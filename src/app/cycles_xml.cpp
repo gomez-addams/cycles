@@ -429,6 +429,27 @@ static void xml_read_shader_graph(XMLReadState &state, Shader *shader, const xml
     xml_read_node(graph_reader, snode, node);
 
     if (node_name == "refraction_bsdf" &&
+        (node.attribute("native_dynamic_transparency") || node.attribute("native_dynamic_threshold")))
+    {
+      auto *refraction = static_cast<RefractionBsdfNode *>(snode);
+      const float transparency = xml_native_dielectric_float(
+          node.attribute("native_dynamic_transparency").value(), false);
+      const float threshold = xml_native_dielectric_float(
+          node.attribute("native_dynamic_threshold").value(), false);
+      if (transparency > 1.0f || threshold > 1.0f || refraction->get_roughness() != 0.0f ||
+          refraction->get_distribution() != CLOSURE_BSDF_MICROFACET_GGX_REFRACTION_ID ||
+          state.scene->params.shadingsystem != SHADINGSYSTEM_SVM ||
+          node.attribute("native_dielectric_medium") || node.attribute("native_dielectric_threshold") ||
+          node.attribute("native_dielectric_transparency"))
+      {
+        throw std::invalid_argument("Invalid dynamic refraction importance.");
+      }
+      /* Fixed palettes use slots 1 through 3. The dynamic path reads the IOR from SVM. */
+      refraction->set_native_dielectric_medium(4);
+      refraction->set_native_dielectric_transparency(transparency);
+      refraction->set_native_dielectric_threshold(threshold);
+    }
+    if (node_name == "refraction_bsdf" &&
         (node.attribute("native_dielectric_medium") ||
          node.attribute("native_dielectric_transparency") ||
          node.attribute("native_dielectric_threshold")))
@@ -2283,6 +2304,9 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
     }
     object->set_native_receive_shadows(value == "true");
   }
+  if (const auto boundary = node.attribute("native_medium_boundary")) {
+    object->set_native_medium_boundary(xml_read_native_fog_bool(boundary));
+  }
   if (const auto transmission = node.attribute("native_surface_transmission")) {
     const char *start = transmission.value();
     char *end = nullptr;
@@ -2458,6 +2482,20 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
             node.attribute("native_dielectric_transmission_limit"), 0, 16)));
         integrator->set_native_dielectric_reflection_limit(int(xml_native_dielectric_int(
             node.attribute("native_dielectric_reflection_limit"), 0, 16)));
+      }
+      if (const auto world = node.attribute("native_medium_world_ior")) {
+        auto *integrator = state.scene->integrator;
+        if (integrator->get_use_native_projected_dielectrics() ||
+            state.scene->params.shadingsystem != SHADINGSYSTEM_SVM)
+        {
+          throw std::invalid_argument("Dynamic native media require SVM without a fixed medium palette.");
+        }
+        const float ior = xml_native_dielectric_float(world.value(), true);
+        if (ior < 1.0e-5f || ior > 1.0e5f) {
+          throw std::invalid_argument("Invalid world index for dynamic native media.");
+        }
+        integrator->set_native_dielectric_world_ior(ior);
+        integrator->set_use_native_dynamic_media(true);
       }
       if (const auto limit = node.attribute("native_surface_recursion_limit")) {
         const char *start = limit.value();

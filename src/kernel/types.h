@@ -1006,6 +1006,7 @@ enum ShaderRuntimeFlag {
   SR_NATIVE_SPECULAR_LOBE = (1 << 16),
   /* Surface graph supplied a per-hit anisotropy axis for the direct-only highlight. */
   SR_NATIVE_SPECULAR_ANISOTROPY = (1 << 17),
+  SR_NATIVE_INDIRECT_COLOR = (1 << 18),
 
   /* Flags that indicate the presence of closures. */
   SR_CLOSURE_FLAG = (SR_EMISSION | SR_BSDF | SR_BSDF_HAS_EVAL | SR_BSSRDF | SR_HOLDOUT |
@@ -1545,6 +1546,7 @@ enum NativeFogFlag : uint {
   NATIVE_VOLUME_CLOUDS = (1u << 9),
   NATIVE_CLOSED_SPHERE = (1u << 10),
   NATIVE_MIST_ATTACHED = (1u << 11),
+  NATIVE_MEDIUM_BOUNDARY = (1u << 14),
 };
 /* Native Fog reflection records store ambient RGB, direct RGB, then positional tint RGB. */
 enum NativeFogReflectionLayout : uint {

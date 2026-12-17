@@ -84,6 +84,42 @@ ccl_device_inline float3 native_light_receiver_vector(ConstIntegratorShadowState
                     float3(INTEGRATOR_STATE(state, shadow_path, native_light_receiver_normal));
 }
 
+ccl_device_inline float native_medium_socket(KernelGlobals kg,
+                                                    ConstIntegratorState state,
+                                                    const NodeLightPath socket)
+{
+  const int depth = INTEGRATOR_STATE(state, path, native_medium_depth);
+  if (socket == NODE_LP_native_medium_depth) {
+    return float(depth);
+  }
+  const int entry = depth - (socket == NODE_LP_native_medium_previous ? 2 : 1);
+  return entry < 0 ? 1.0f : INTEGRATOR_STATE_ARRAY(state, native_media, entry, ior) /
+                               kernel_data.integrator.native_dielectric_ior.x;
+}
+
+ccl_device_inline float native_medium_socket(KernelGlobals kg,
+                                                    ConstIntegratorShadowState state,
+                                                    const NodeLightPath socket)
+{
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SHADOW_BUFFER) &&
+      INTEGRATOR_STATE(state, shadow_path, native_fog_sample_status) == NATIVE_FOG_SAMPLE_BUFFER_PROBE)
+  {
+    /* Buffer probes evaluate the material in vacuum, independent of the source ray. */
+    return socket == NODE_LP_native_medium_depth ? 0.0f :
+                                                     1.0f / kernel_data.integrator.native_dielectric_ior.x;
+  }
+  const float3 indices = INTEGRATOR_STATE(state, shadow_path, native_shadow_media);
+  return socket == NODE_LP_native_medium_depth ? indices.z :
+         socket == NODE_LP_native_medium_previous ? indices.y : indices.x;
+}
+
+ccl_device_inline float native_medium_socket(KernelGlobals /*kg*/,
+                                                    ConstIntegratorBakeState /*state*/,
+                                                    const NodeLightPath socket)
+{
+  return socket == NODE_LP_native_medium_depth ? 0.0f : 1.0f;
+}
+
 template<uint64_t node_feature_mask, typename ConstIntegratorGenericState>
 ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
                                              ConstIntegratorGenericState state,
@@ -122,6 +158,13 @@ ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
       break;
     case NODE_LP_backfacing:
       info = (sd->runtime_flag & SR_BACKFACING) ? 1.0f : 0.0f;
+      break;
+    case NODE_LP_native_medium_depth:
+    case NODE_LP_native_medium_current:
+    case NODE_LP_native_medium_previous:
+      info = (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_DYNAMIC_MEDIA) ?
+                 native_medium_socket(kg, state, node.path_type) :
+                 (node.path_type == NODE_LP_native_medium_depth ? 0.0f : 1.0f);
       break;
     case NODE_LP_ray_length:
       info = sd->ray_length;

@@ -74,6 +74,7 @@ NODE_DEFINE(Integrator)
   SOCKET_FLOAT(native_texture_cone_min_distance, "Native Texture Cone Min Distance", 0.0f);
   SOCKET_BOOLEAN(use_native_light_receiver, "Use Native Light Receiver", false);
   SOCKET_BOOLEAN(use_native_mapped_mirror, "Use Native Mapped Mirror", false);
+  SOCKET_BOOLEAN(use_native_dynamic_media, "Use Native Dynamic Media", false);
   SOCKET_BOOLEAN(use_native_projected_mirrors, "Use Native Projected Mirrors", false);
   SOCKET_BOOLEAN(use_native_projected_dielectrics, "Use Native Projected Dielectrics", false);
   SOCKET_BOOLEAN(use_native_caustics_shadows, "Use Native Caustics Shadows", false);

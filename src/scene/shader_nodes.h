@@ -542,6 +542,8 @@ class BsdfNode : public BsdfBaseNode {
 class DiffuseBsdfNode : public BsdfNode {
  public:
   SHADER_NODE_CLASS(DiffuseBsdfNode)
+  NODE_SOCKET_API(float3, native_indirect_color)
+  NODE_SOCKET_API(float, native_indirect_cutoff)
   bool is_linear_operation() override
   {
     return true;
