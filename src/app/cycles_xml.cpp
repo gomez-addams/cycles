@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1544,6 +1547,36 @@ static void xml_read_state(XMLReadState &state, const xml_node node)
 
 /* Object */
 
+static int xml_read_strict_int(const xml_attribute attr, const char *error)
+{
+  const char *start = attr.value();
+  if (!start || *start == '\0' || std::isspace(static_cast<unsigned char>(*start))) {
+    throw std::invalid_argument(error);
+  }
+  errno = 0;
+  char *end = nullptr;
+  const long value = std::strtol(start, &end, 10);
+  if (end == start || *end != '\0' || errno == ERANGE || value < INT_MIN || value > INT_MAX) {
+    throw std::invalid_argument(error);
+  }
+  return static_cast<int>(value);
+}
+
+static float xml_read_strict_float(const xml_attribute attr, const char *error)
+{
+  const char *start = attr.value();
+  if (!start || *start == '\0' || std::isspace(static_cast<unsigned char>(*start))) {
+    throw std::invalid_argument(error);
+  }
+  errno = 0;
+  char *end = nullptr;
+  const float value = std::strtof(start, &end);
+  if (end == start || *end != '\0' || errno == ERANGE || !std::isfinite(value)) {
+    throw std::invalid_argument(error);
+  }
+  return value;
+}
+
 static float xml_native_fog_float(const string &token, const bool is_density)
 {
   const char *start = token.c_str();
@@ -2288,8 +2321,9 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
     object->native_bounded_mist = make_unique<Scene::NativeGlobalVolume>(std::move(entry));
     object->set_native_fog_density(0.0f);
     object->set_native_fog_surface_stack(surface_stack);
-    int fog_light_index = -1;
-    if (xml_read_int(&fog_light_index, node, "native_fog_light_index")) {
+    if (const auto light_index_attr = node.attribute("native_fog_light_index")) {
+      const int fog_light_index = xml_read_strict_int(
+          light_index_attr, "Native Fog light index must be an integer >= -1.");
       if (fog_light_index < -1) {
         throw std::invalid_argument("Native Fog light index must be >= -1.");
       }
@@ -2385,16 +2419,19 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
       object->set_native_fog_direct(xml_read_native_fog_reflection(direct, true));
       object->set_native_fog_positional_tint(xml_read_native_fog_reflection(positional, true));
     }
-    int fog_light_index = -1;
-    if (xml_read_int(&fog_light_index, node, "native_fog_light_index")) {
+    if (const auto light_index_attr = node.attribute("native_fog_light_index")) {
+      const int fog_light_index = xml_read_strict_int(
+          light_index_attr, "Native Fog light index must be an integer >= -1.");
       if (fog_light_index < -1) {
         throw std::invalid_argument("Native Fog light index must be >= -1.");
       }
       object->set_native_fog_light_index(fog_light_index);
     }
     float min_depth = 0.0f;
-    if (xml_read_float(&min_depth, node, "native_fog_min_depth")) {
-      if (!isfinite(min_depth) || min_depth < 0.0f) {
+    if (const auto min_depth_attr = node.attribute("native_fog_min_depth")) {
+      min_depth = xml_read_strict_float(min_depth_attr,
+                                        "Native Fog min depth must be finite and >= 0.");
+      if (min_depth < 0.0f) {
         throw std::invalid_argument("Native Fog min depth must be finite and >= 0.");
       }
       if (haze) {
@@ -2402,9 +2439,10 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
       }
       object->set_native_fog_min_depth(min_depth);
     }
-    float max_depth = FLT_MAX;
-    if (xml_read_float(&max_depth, node, "native_fog_max_depth")) {
-      if (!isfinite(max_depth) || max_depth < min_depth) {
+    if (const auto max_depth_attr = node.attribute("native_fog_max_depth")) {
+      const float max_depth = xml_read_strict_float(
+          max_depth_attr, "Native Fog max depth must be finite and >= min depth.");
+      if (max_depth < min_depth) {
         throw std::invalid_argument("Native Fog max depth must be finite and >= min depth.");
       }
       if (haze) {
