@@ -1547,10 +1547,18 @@ static void xml_read_state(XMLReadState &state, const xml_node node)
 
 /* Object */
 
+static bool xml_is_hex_float_prefix(const char *start)
+{
+  const char *digits = (*start == '-') ? start + 1 : start;
+  return digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X');
+}
+
 static int xml_read_strict_int(const xml_attribute attr, const char *error)
 {
   const char *start = attr.value();
-  if (!start || *start == '\0' || std::isspace(static_cast<unsigned char>(*start))) {
+  if (!start || *start == '\0' || *start == '+' ||
+      std::isspace(static_cast<unsigned char>(*start)))
+  {
     throw std::invalid_argument(error);
   }
   errno = 0;
@@ -1565,13 +1573,17 @@ static int xml_read_strict_int(const xml_attribute attr, const char *error)
 static float xml_read_strict_float(const xml_attribute attr, const char *error)
 {
   const char *start = attr.value();
-  if (!start || *start == '\0' || std::isspace(static_cast<unsigned char>(*start))) {
+  if (!start || *start == '\0' || *start == '+' ||
+      std::isspace(static_cast<unsigned char>(*start)) || xml_is_hex_float_prefix(start))
+  {
     throw std::invalid_argument(error);
   }
   errno = 0;
   char *end = nullptr;
   const float value = std::strtof(start, &end);
-  if (end == start || *end != '\0' || errno == ERANGE || !std::isfinite(value)) {
+  if (end == start || *end != '\0' || (errno == ERANGE && !std::isfinite(value)) ||
+      !std::isfinite(value))
+  {
     throw std::invalid_argument(error);
   }
   return value;
@@ -1580,10 +1592,17 @@ static float xml_read_strict_float(const xml_attribute attr, const char *error)
 static float xml_native_fog_float(const string &token, const bool is_density)
 {
   const char *start = token.c_str();
+  if (!start || *start == '\0' || *start == '+' ||
+      std::isspace(static_cast<unsigned char>(*start)) || xml_is_hex_float_prefix(start))
+  {
+    throw std::invalid_argument(is_density ? "Native Fog density must be finite and nonnegative." :
+                                             "Native Fog color channels must be in [0, 1].");
+  }
+  errno = 0;
   char *end = nullptr;
   const float value = std::strtof(start, &end);
-  if (end == start || *end != '\0' || !std::isfinite(value) || value < 0.0f ||
-      (!is_density && value > 1.0f))
+  if (end == start || *end != '\0' || (errno == ERANGE && !std::isfinite(value)) ||
+      !std::isfinite(value) || value < 0.0f || (!is_density && value > 1.0f))
   {
     throw std::invalid_argument(is_density ? "Native Fog density must be finite and nonnegative." :
                                              "Native Fog color channels must be in [0, 1].");
