@@ -98,7 +98,11 @@ add_library(bf::dependencies::opencolorio ALIAS OpenColorIO::OpenColorIO)
 add_library(bf_deps_zlib INTERFACE)
 add_library(bf::dependencies::zlib ALIAS bf_deps_zlib)
 
-target_include_directories(bf_deps_zlib SYSTEM INTERFACE ${ZLIB_INCLUDE_DIRS})
+set(_bf_zlib_include_dirs ${ZLIB_INCLUDE_DIRS})
+if(APPLE)
+  list(FILTER _bf_zlib_include_dirs EXCLUDE REGEX "\\.sdk/usr/include/?$")
+endif()
+target_include_directories(bf_deps_zlib SYSTEM INTERFACE ${_bf_zlib_include_dirs})
 target_link_libraries(bf_deps_zlib INTERFACE ${ZLIB_LIBRARIES})
 
 # -----------------------------------------------------------------------------

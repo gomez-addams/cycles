@@ -251,6 +251,21 @@ ccl_device_forceinline void integrator_intersect_next_kernel(
   }
 #endif
 
+#ifdef __VOLUME__
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) && hit &&
+      !(isect->type & PRIMITIVE_LAMP))
+  {
+    const float previous_hit = INTEGRATOR_STATE(state, path, native_fog_span_start);
+    const float ray_tmin = INTEGRATOR_STATE(state, ray, tmin);
+    const float start = (previous_hit >= 0.0f && ray_tmin == intersection_t_offset(previous_hit)) ?
+                            previous_hit :
+                            ray_tmin;
+    const float span = max(0.0f, isect->t - start);
+    INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) =
+        INTEGRATOR_STATE(state, path, native_global_volume_distance) + span;
+  }
+#endif
+
   if (hit) {
     /* Hit a surface, continue with light or surface kernel. */
     if (isect->type & PRIMITIVE_LAMP) {

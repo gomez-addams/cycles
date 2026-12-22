@@ -15,6 +15,7 @@ struct NativeFogSampleVolume {
   float density;
   uint flags;
   float span;
+  int light_index;
 };
 
 template<bool shadow, typename IntegratorGenericState>
@@ -34,12 +35,19 @@ ccl_device_inline NativeFogSampleVolume native_fog_sample_volume(KernelGlobals k
       {
         const ccl_global KernelNativeGlobalVolume &mist = kernel_data_fetch(
             native_global_volumes, object.native_mist.index);
-        return {mist.native_fog_reflection_offset, mist.native_mist.density, mist.native_fog_flags, span};
+        return {mist.native_fog_reflection_offset,
+                mist.native_mist.density,
+                mist.native_fog_flags,
+                span,
+                object.native_fog_light_index};
       }
+      const float covered_span = native_fog_bounded_span(
+          span, previous_depth, object.native_fog_min_depth, object.native_fog_max_depth);
       return {object.native_fog_reflection_offset,
               object.native_fog.density,
               object.native_fog_flags,
-              span};
+              covered_span,
+              object.native_fog_light_index};
     }
   }
   else {
@@ -50,10 +58,11 @@ ccl_device_inline NativeFogSampleVolume native_fog_sample_volume(KernelGlobals k
               volume.native_fog.density,
               volume.native_fog_flags,
               min(span, volume.max_depth - previous_depth) -
-                  max(0.0f, volume.min_depth - previous_depth)};
+                  max(0.0f, volume.min_depth - previous_depth),
+              -1};
     }
   }
-  return {NATIVE_FOG_NO_REFLECTION, 0.0f, 0, 0.0f};
+  return {NATIVE_FOG_NO_REFLECTION, 0.0f, 0, 0.0f, -1};
 }
 
 ccl_device_inline bool native_fog_volume_has_samples(const NativeFogSampleVolume volume)
@@ -100,9 +109,14 @@ ccl_device_inline void native_fog_start_samples(KernelGlobals kg,
   const float tangent = cone.x >= 0.0f ?
                             cone.x :
                             kernel_data_fetch(native_volume_data, NATIVE_FOG_SAMPLING_CONE_TANGENT);
-  const float base = cone.x >= 0.0f ?
-                         cone.y :
-                         kernel_data_fetch(native_volume_data, NATIVE_FOG_SAMPLING_CONE_BASE);
+  float base = cone.x >= 0.0f ?
+                   cone.y :
+                   kernel_data_fetch(native_volume_data, NATIVE_FOG_SAMPLING_CONE_BASE);
+#ifdef __RAY_DIFFERENTIALS__
+  if (cone.x < 0.0f && INTEGRATOR_STATE(state, path, bounce) > 0) {
+    base = fmaxf(base, 2.0f * ray->dP);
+  }
+#endif
   const float near_footprint = base + 2.0f * tangent * start;
   const float multiplier = kernel_data_fetch(native_volume_data, NATIVE_FOG_SAMPLING_STEP_MULTIPLIER);
   const float max_steps = kernel_data_fetch(native_volume_data, NATIVE_FOG_SAMPLING_MAX_STEPS);
@@ -440,6 +454,9 @@ ccl_device_inline void native_fog_advance_samples(KernelGlobals kg,
         const float3 point = origin + direction * (remaining - 0.5f * step);
         const float3 coefficient = tint * illuminated_gain;
         for (; light_index < light_count; light_index++) {
+          if (volume.light_index >= 0 && light_index != uint(volume.light_index)) {
+            continue;
+          }
           const uint offset = NATIVE_FOG_LIGHTS_START + light_index * NATIVE_FOG_LIGHT_SIZE;
           float3 to_light;
           float distance;

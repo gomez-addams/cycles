@@ -83,7 +83,7 @@ ccl_device_inline void path_state_init_integrator(KernelGlobals kg,
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_CAP_OWNERS) {
     INTEGRATOR_STATE_WRITE(state, path, native_cap_owner) = -1;
   }
-  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) {
+  if (kernel_data.kernel_features & (KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME | KERNEL_FEATURE_NATIVE_FOG)) {
     INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = 0.0f;
   }
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_FILM) {
@@ -251,6 +251,12 @@ ccl_device_inline void path_state_next(KernelGlobals kg,
     if (label & LABEL_REFLECT) {
       flag |= PATH_RAY_REFLECT;
       flag &= ~PATH_RAY_TRANSPARENT_BACKGROUND;
+      if (kernel_data.kernel_features &
+          (KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME | KERNEL_FEATURE_NATIVE_FOG))
+      {
+        /* Reflection and diffuse bounces start a new distance chain for bounded volume depth clipping. */
+        INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = 0.0f;
+      }
 
       if (label & LABEL_DIFFUSE) {
         const int diffuse_bounce = INTEGRATOR_STATE(state, path, diffuse_bounce) + 1;
@@ -370,7 +376,7 @@ ccl_device_inline void path_state_native_raydiosity_child(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(state, path, flag) |= PATH_RAY_MIS_SKIP;
   INTEGRATOR_STATE_WRITE(state, path, native_fog_cone) = cone;
   INTEGRATOR_STATE_WRITE(state, path, native_fog_span_start) = -1.0f;
-  if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME) {
+  if (kernel_data.kernel_features & (KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME | KERNEL_FEATURE_NATIVE_FOG)) {
     INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = 0.0f;
   }
 }

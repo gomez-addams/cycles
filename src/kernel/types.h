@@ -1734,6 +1734,7 @@ struct KernelObject {
 
   uint visibility;
   int primitive_type;
+  int native_fog_light_index;
 
   /* TODO: separate array to avoid memory overhead when not used. */
   uint64_t light_set_membership;
@@ -1744,6 +1745,10 @@ struct KernelObject {
   uint native_fog_flags;
   float native_surface_transmission;
   uint native_fog_reflection_offset;
+  float native_fog_min_depth;
+  float native_fog_max_depth;
+  uint native_fog_pad0;
+  uint native_fog_pad1;
 };
 static_assert_align(KernelObject, 16);
 

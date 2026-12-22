@@ -116,6 +116,9 @@ NODE_DEFINE(Object)
   SOCKET_BOOLEAN(native_raydiosity_receiver, "Native Raydiosity Receiver", false);
   SOCKET_BOOLEAN(native_receive_shadows, "Native Receive Shadows", true);
   SOCKET_BOOLEAN(native_fog_sampled, "Native Fog Sampled", false);
+  SOCKET_INT(native_fog_light_index, "Native Fog Light Index", -1);
+  SOCKET_FLOAT(native_fog_min_depth, "Native Fog Min Depth", 0.0f);
+  SOCKET_FLOAT(native_fog_max_depth, "Native Fog Max Depth", FLT_MAX);
   SOCKET_BOOLEAN(native_fog_logarithmic, "Native Fog Logarithmic", true);
   SOCKET_BOOLEAN(native_fog_surface_stack, "Native Fog Surface Stack", true);
   SOCKET_FLOAT_ARRAY(native_haze, "Native Haze", array<float>());
@@ -636,6 +639,9 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
                              (ob->is_closed_sphere ? NATIVE_CLOSED_SPHERE : 0) |
                              (ob->native_raydiosity_receiver ? NATIVE_RAYDIOSITY_RECEIVER : 0);
   kobject.native_fog_reflection_offset = NATIVE_FOG_NO_REFLECTION;
+  kobject.native_fog_light_index = ob->native_fog_light_index;
+  kobject.native_fog_min_depth = ob->native_fog_min_depth;
+  kobject.native_fog_max_depth = ob->native_fog_max_depth;
   if (ob->native_bounded_mist) {
     kobject.native_fog_flags |= NATIVE_VOLUME_MIST;
     kobject.native_mist.index = state->native_volume_offsets[ob->index];

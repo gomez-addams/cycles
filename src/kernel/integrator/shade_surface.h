@@ -1216,6 +1216,9 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
     INTEGRATOR_STATE_WRITE(state, ray, D) = D;
     INTEGRATOR_STATE_WRITE(state, ray, tmin) = projected_mirror_min;
     INTEGRATOR_STATE_WRITE(state, ray, tmax) = FLT_MAX;
+    if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG) {
+      INTEGRATOR_STATE_WRITE(state, path, native_fog_span_start) = -1.0f;
+    }
 #ifdef __RAY_DIFFERENTIALS__
     INTEGRATOR_STATE_WRITE(state, ray, dP) = differential_make_compact(sd->dP);
 

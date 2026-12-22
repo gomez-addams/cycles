@@ -10,7 +10,7 @@ KERNEL_STRUCT_MEMBER(path, packed_float3, native_texture_cone, KERNEL_FEATURE_NA
 KERNEL_STRUCT_MEMBER(path, float, native_fog_span_start, KERNEL_FEATURE_NATIVE_FOG)
 KERNEL_STRUCT_MEMBER(path, float2, native_fog_cone, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
 KERNEL_STRUCT_MEMBER(path, uint, native_raydiosity_probe_sample, KERNEL_FEATURE_NATIVE_FOG_SAMPLED)
-KERNEL_STRUCT_MEMBER(path, float, native_global_volume_distance, KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME)
+KERNEL_STRUCT_MEMBER(path, float, native_global_volume_distance, KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME | KERNEL_FEATURE_NATIVE_FOG)
 KERNEL_STRUCT_MEMBER(path, float, native_fog_scalar_transmission, KERNEL_FEATURE_NATIVE_FOG_FILM)
 KERNEL_STRUCT_MEMBER(path, float, native_film_transmission_weight, KERNEL_FEATURE_NATIVE_FOG_FILM)
 KERNEL_STRUCT_MEMBER(path, float, native_ray_importance, KERNEL_FEATURE_NATIVE_TRANSMISSION_IMPORTANCE)

@@ -1029,6 +1029,8 @@ static void options_parse(const int argc, const char **argv)
       printf("XML: native_fog_direct\n");
       printf("XML: native_fog_positional\n");
       printf("XML: native_fog_sampled\n");
+      printf("XML: native_fog_light_index\n");
+      printf("XML: native_fog_depth_bounds\n");
       printf("XML: native_fog_directional_shadow\n");
       printf("XML: native_fog_directional_buffer\n");
       printf("Input: camera_native_fog_cones\n");

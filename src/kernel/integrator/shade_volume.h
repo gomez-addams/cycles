@@ -2971,27 +2971,30 @@ ccl_device_inline VolumeIntegrateEvent integrate_native_fog(
                            !path_state_native_raydiosity_probe_primary(kg, flag);
   float3 reflection = zero_float3();
   ccl_private float3 *reflection_output = reflect_fog ? &reflection : nullptr;
-  float sampled_mist_gain = 0.0f;
-  NativeFogTransmission transmission = native_fog_transmission<false>(
-      kg, state, ray, start, reflection_output, &sampled_mist_gain);
   const bool global_volumes = kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME;
-  const float previous_distance = global_volumes ?
+  const bool track_volume_distance = kernel_data.kernel_features &
+                                     (KERNEL_FEATURE_NATIVE_GLOBAL_VOLUME |
+                                      KERNEL_FEATURE_NATIVE_FOG);
+  const float previous_distance = track_volume_distance ?
                                       INTEGRATOR_STATE(state, path, native_global_volume_distance) :
                                       0.0f;
+  float sampled_mist_gain = 0.0f;
+  NativeFogTransmission transmission = native_fog_transmission<false>(
+      kg, state, ray, start, previous_distance, reflection_output, &sampled_mist_gain);
   if (reflect_fog && (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_FOG_SAMPLED)) {
     native_fog_start_samples(kg, state, ray, start, previous_distance, sampled_mist_gain);
   }
   float global_scalar = 1.0f;
+  const float span = max(0.0f, ray->tmax - start);
   if (global_volumes) {
-    const float span = max(0.0f, ray->tmax - start);
     const NativeFogTransmission global = native_global_volume_transmission(
         kg, ray, start, span, previous_distance, reflection_output);
     transmission.color *= global.color;
     transmission.scalar *= global.scalar;
     global_scalar = global.scalar;
-    if (hit) {
-      INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = previous_distance + span;
-    }
+  }
+  if (track_volume_distance && hit) {
+    INTEGRATOR_STATE_WRITE(state, path, native_global_volume_distance) = previous_distance + span;
   }
   if (!is_zero(reflection)) {
     /* Native Fog reflection adds RGB independently of film alpha. */

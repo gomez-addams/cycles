@@ -2288,6 +2288,16 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
     object->native_bounded_mist = make_unique<Scene::NativeGlobalVolume>(std::move(entry));
     object->set_native_fog_density(0.0f);
     object->set_native_fog_surface_stack(surface_stack);
+    int fog_light_index = -1;
+    if (xml_read_int(&fog_light_index, node, "native_fog_light_index")) {
+      if (fog_light_index < -1) {
+        throw std::invalid_argument("Native Fog light index must be >= -1.");
+      }
+      object->set_native_fog_light_index(fog_light_index);
+    }
+    if (node.attribute("native_fog_min_depth") || node.attribute("native_fog_max_depth")) {
+      throw std::invalid_argument("Native Fog depth bounds are unavailable on bounded Mist.");
+    }
   }
 
   if (const auto two_sided = node.attribute("native_shadow_two_sided")) {
@@ -2374,6 +2384,33 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
       object->set_native_fog_ambient(xml_read_native_fog_reflection(ambient, false));
       object->set_native_fog_direct(xml_read_native_fog_reflection(direct, true));
       object->set_native_fog_positional_tint(xml_read_native_fog_reflection(positional, true));
+    }
+    int fog_light_index = -1;
+    if (xml_read_int(&fog_light_index, node, "native_fog_light_index")) {
+      if (fog_light_index < -1) {
+        throw std::invalid_argument("Native Fog light index must be >= -1.");
+      }
+      object->set_native_fog_light_index(fog_light_index);
+    }
+    float min_depth = 0.0f;
+    if (xml_read_float(&min_depth, node, "native_fog_min_depth")) {
+      if (!isfinite(min_depth) || min_depth < 0.0f) {
+        throw std::invalid_argument("Native Fog min depth must be finite and >= 0.");
+      }
+      if (haze) {
+        throw std::invalid_argument("Native Fog depth bounds are unavailable on Haze.");
+      }
+      object->set_native_fog_min_depth(min_depth);
+    }
+    float max_depth = FLT_MAX;
+    if (xml_read_float(&max_depth, node, "native_fog_max_depth")) {
+      if (!isfinite(max_depth) || max_depth < min_depth) {
+        throw std::invalid_argument("Native Fog max depth must be finite and >= min depth.");
+      }
+      if (haze) {
+        throw std::invalid_argument("Native Fog depth bounds are unavailable on Haze.");
+      }
+      object->set_native_fog_max_depth(max_depth);
     }
     return;
   }
@@ -2724,8 +2761,24 @@ static void xml_validate_native_fog_scene(const Scene *scene,
           "Sampled native bounded Mist supports only additional bounded Clouds.");
     }
   }
-  else if (bounded_sampled && fog_objects.size() > 1) {
+  else if (bounded_sampled && fog_objects.size() > 1 &&
+           (global ||
+            std::any_of(fog_objects.begin(), fog_objects.end(), [](const Object *fog) {
+              return fog->native_bounded_mist != nullptr || !fog->get_native_haze().empty() ||
+                     fog->get_native_fog_light_index() < 0;
+            })))
+  {
     throw std::invalid_argument("Sampled native Fog currently supports one bounded Fog object per scene.");
+  }
+  for (const Object *fog : fog_objects) {
+    const int light_index = fog->get_native_fog_light_index();
+    if (light_index >= 0) {
+      if (!fog->get_native_fog_sampled() || light_index >= int(scene->native_fog_lights.size()) ||
+          scene->native_fog_lights[light_index].outer == -2.0f)
+      {
+        throw std::invalid_argument("Native Fog light index requires a sampled volume and positional light.");
+      }
+    }
   }
   const bool sampled = bounded_sampled ||
                        std::any_of(scene->native_global_volumes.begin(),
