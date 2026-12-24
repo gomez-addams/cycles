@@ -13,8 +13,10 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 #include "device/device.h"
 #include "graph/node_xml.h"
@@ -47,6 +49,17 @@ CCL_NAMESPACE_BEGIN
 
 /* XML reading state */
 
+struct XMLMeshTemplate {
+  vector<packed_float3> P;
+  vector<int> triangles;
+  vector<packed_normal> VN;
+  vector<float2> UV;
+  vector<packed_float3> T;
+  vector<float> TS;
+  vector<packed_float3> bump_tangents[2];
+  bool has_bump_tangents = false;
+};
+
 struct XMLReadState : public XMLReader {
   Scene *scene = nullptr;   /* Scene pointer. */
   Transform tfm;            /* Current transform state. */
@@ -65,13 +78,22 @@ struct XMLReadState : public XMLReader {
     string loser;
   };
   vector<NativeCapOwner> &native_cap_owners;
+  std::map<string, XMLMeshTemplate> &mesh_templates;
+  std::map<std::tuple<string, Shader *, bool>, Mesh *> &instanced_meshes;
+  std::set<Mesh *> &instanced_mesh_set;
 
   XMLReadState(bool &native_fog_transparent_film,
                std::map<const Object *, int> &native_cap_planes,
-               vector<NativeCapOwner> &native_cap_owners)
+               vector<NativeCapOwner> &native_cap_owners,
+               std::map<string, XMLMeshTemplate> &mesh_templates,
+               std::map<std::tuple<string, Shader *, bool>, Mesh *> &instanced_meshes,
+               std::set<Mesh *> &instanced_mesh_set)
       : native_fog_transparent_film(native_fog_transparent_film),
         native_cap_planes(native_cap_planes),
-        native_cap_owners(native_cap_owners)
+        native_cap_owners(native_cap_owners),
+        mesh_templates(mesh_templates),
+        instanced_meshes(instanced_meshes),
+        instanced_mesh_set(instanced_mesh_set)
   {
     tfm = transform_identity();
   }
@@ -680,6 +702,233 @@ static void xml_read_disc_proxy(const xml_node node,
   sizes = {first, second};
 }
 
+static void xml_parse_mesh_template_data(const xml_node node, XMLMeshTemplate &tmpl)
+{
+  if (node.attribute("subdivision")) {
+    throw std::invalid_argument("Mesh templates cannot use subdivision.");
+  }
+
+  vector<int> verts;
+  vector<int> nverts;
+  xml_read_float3_array(tmpl.P, node, "P");
+  xml_read_int_array(verts, node, "verts");
+  xml_read_int_array(nverts, node, "nverts");
+
+  if (tmpl.P.empty() || nverts.empty() || verts.empty()) {
+    throw std::invalid_argument("Mesh template requires non-empty P, nverts, and verts.");
+  }
+
+  size_t corners = 0;
+  size_t num_triangles = 0;
+  for (const int face_corners : nverts) {
+    if (face_corners < 3 || size_t(face_corners) > verts.size() - corners) {
+      throw std::invalid_argument("Invalid face sizes in mesh template.");
+    }
+    corners += face_corners;
+    num_triangles += size_t(face_corners - 2);
+  }
+  if (corners != verts.size()) {
+    throw std::invalid_argument("Mesh template verts length does not match nverts.");
+  }
+  for (const int v : verts) {
+    if (v < 0 || size_t(v) >= tmpl.P.size()) {
+      throw std::invalid_argument("Mesh template vertex index out of range.");
+    }
+  }
+
+  tmpl.triangles.resize(num_triangles * 3);
+  size_t tri_index = 0;
+  size_t index_offset = 0;
+  for (size_t i = 0; i < nverts.size(); i++) {
+    for (int j = 0; j < nverts[i] - 2; j++) {
+      tmpl.triangles[tri_index * 3 + 0] = verts[index_offset];
+      tmpl.triangles[tri_index * 3 + 1] = verts[index_offset + j + 1];
+      tmpl.triangles[tri_index * 3 + 2] = verts[index_offset + j + 2];
+      tri_index++;
+    }
+    index_offset += nverts[i];
+  }
+
+  vector<packed_float3> VN;
+  if (xml_read_float3_array(VN, node, Attribute::standard_name(ATTR_STD_VERTEX_NORMAL))) {
+    if (VN.size() != tmpl.P.size()) {
+      throw std::invalid_argument("Mesh template vertex normal count must match vertex count.");
+    }
+    tmpl.VN.reserve(VN.size());
+    for (const auto &n : VN) {
+      tmpl.VN.push_back(packed_normal(n));
+    }
+  }
+
+  vector<float> UV;
+  if (xml_read_float_array(UV, node, "UV") ||
+      xml_read_float_array(UV, node, Attribute::standard_name(ATTR_STD_UV)))
+  {
+    if (UV.size() != corners * 2) {
+      throw std::invalid_argument("Mesh template UV count must match polygon corner count.");
+    }
+    tmpl.UV.reserve(num_triangles * 3);
+    index_offset = 0;
+    for (size_t i = 0; i < nverts.size(); i++) {
+      for (int j = 0; j < nverts[i] - 2; j++) {
+        const size_t v0 = index_offset;
+        const size_t v1 = index_offset + j + 1;
+        const size_t v2 = index_offset + j + 2;
+        tmpl.UV.push_back(make_float2(UV[v0 * 2], UV[v0 * 2 + 1]));
+        tmpl.UV.push_back(make_float2(UV[v1 * 2], UV[v1 * 2 + 1]));
+        tmpl.UV.push_back(make_float2(UV[v2 * 2], UV[v2 * 2 + 1]));
+      }
+      index_offset += nverts[i];
+    }
+  }
+
+  vector<float> T;
+  if (xml_read_float_array(T, node, Attribute::standard_name(ATTR_STD_UV_TANGENT))) {
+    if (T.size() != corners * 3) {
+      throw std::invalid_argument("Mesh template tangent count must match polygon corner count.");
+    }
+    tmpl.T.reserve(num_triangles * 3);
+    index_offset = 0;
+    for (size_t i = 0; i < nverts.size(); i++) {
+      for (int j = 0; j < nverts[i] - 2; j++) {
+        const size_t v0 = index_offset;
+        const size_t v1 = index_offset + j + 1;
+        const size_t v2 = index_offset + j + 2;
+        tmpl.T.push_back(make_float3(T[v0 * 3], T[v0 * 3 + 1], T[v0 * 3 + 2]));
+        tmpl.T.push_back(make_float3(T[v1 * 3], T[v1 * 3 + 1], T[v1 * 3 + 2]));
+        tmpl.T.push_back(make_float3(T[v2 * 3], T[v2 * 3 + 1], T[v2 * 3 + 2]));
+      }
+      index_offset += nverts[i];
+    }
+  }
+
+  vector<float> TS;
+  if (xml_read_float_array(TS, node, Attribute::standard_name(ATTR_STD_UV_TANGENT_SIGN))) {
+    if (TS.size() != corners) {
+      throw std::invalid_argument(
+          "Mesh template tangent sign count must match polygon corner count.");
+    }
+    tmpl.TS.reserve(num_triangles * 3);
+    index_offset = 0;
+    for (size_t i = 0; i < nverts.size(); i++) {
+      for (int j = 0; j < nverts[i] - 2; j++) {
+        tmpl.TS.push_back(TS[index_offset]);
+        tmpl.TS.push_back(TS[index_offset + j + 1]);
+        tmpl.TS.push_back(TS[index_offset + j + 2]);
+      }
+      index_offset += nverts[i];
+    }
+  }
+
+  constexpr const char *bump_tangent_names[] = {"native_bump_tangent_u", "native_bump_tangent_v"};
+  const xml_attribute bump_tangent_attrs[] = {node.attribute(bump_tangent_names[0]),
+                                              node.attribute(bump_tangent_names[1])};
+  if (bump_tangent_attrs[0] || bump_tangent_attrs[1]) {
+    if (!bump_tangent_attrs[0] || !bump_tangent_attrs[1]) {
+      throw std::invalid_argument(
+          "Native bump tangents require two float3 arrays on nonsubdivided polygon corners.");
+    }
+    vector<float> bump_tangents[2];
+    for (int axis = 0; axis < 2; ++axis) {
+      vector<string> tokens;
+      string_split(tokens, bump_tangent_attrs[axis].value());
+      if (tokens.size() % 3 != 0 || tokens.size() / 3 != corners) {
+        throw std::invalid_argument(
+            "Native bump tangents require one float3 entry per polygon corner.");
+      }
+      bump_tangents[axis].reserve(tokens.size());
+      for (const string &token : tokens) {
+        const char *start = token.c_str();
+        char *end = nullptr;
+        const float value = std::strtof(start, &end);
+        if (end == start || *end != '\0' || !std::isfinite(value)) {
+          throw std::invalid_argument("Invalid float in native bump tangents.");
+        }
+        bump_tangents[axis].push_back(value);
+      }
+    }
+    for (int axis = 0; axis < 2; ++axis) {
+      const vector<float> &src = bump_tangents[axis];
+      tmpl.bump_tangents[axis].reserve(num_triangles * 3);
+      size_t corner_offset = 0;
+      for (const int face_corners : nverts) {
+        for (int j = 1; j + 1 < face_corners; ++j) {
+          for (const size_t corner : {corner_offset, corner_offset + j, corner_offset + j + 1}) {
+            tmpl.bump_tangents[axis].push_back(
+                make_float3(src[3 * corner], src[3 * corner + 1], src[3 * corner + 2]));
+          }
+        }
+        corner_offset += face_corners;
+      }
+    }
+    tmpl.has_bump_tangents = true;
+  }
+}
+
+static void xml_populate_mesh_from_template(
+    Scene *scene, Mesh *mesh, const XMLMeshTemplate &tmpl, const bool smooth, const int shader)
+{
+  mesh->resize_mesh(tmpl.P.size(), tmpl.triangles.size() / 3);
+  std::copy_n(tmpl.P.data(), tmpl.P.size(), mesh->get_position_for_write());
+  std::ranges::copy(tmpl.triangles, mesh->get_triangles().data());
+  std::ranges::fill(mesh->get_smooth(), smooth);
+  std::ranges::fill(mesh->get_shader(), shader);
+
+  mesh->tag_triangles_modified();
+  mesh->tag_shader_modified();
+  mesh->tag_smooth_modified();
+
+  if (!tmpl.VN.empty()) {
+    Attribute *attr = mesh->attributes.add(ATTR_STD_VERTEX_NORMAL);
+    std::ranges::copy(tmpl.VN, attr->data_for_write<packed_normal>());
+  }
+  if (!tmpl.UV.empty()) {
+    Attribute *attr = mesh->attributes.add(ATTR_STD_UV);
+    std::ranges::copy(tmpl.UV, attr->data_for_write<float2>());
+  }
+  if (!tmpl.T.empty()) {
+    Attribute *attr = mesh->attributes.add(ATTR_STD_UV_TANGENT);
+    std::ranges::copy(tmpl.T, attr->data_for_write<packed_float3>());
+  }
+  if (!tmpl.TS.empty()) {
+    Attribute *attr = mesh->attributes.add(ATTR_STD_UV_TANGENT_SIGN);
+    std::ranges::copy(tmpl.TS, attr->data_for_write<float>());
+  }
+  if (tmpl.has_bump_tangents) {
+    constexpr const char *bump_tangent_names[] = {"native_bump_tangent_u",
+                                                  "native_bump_tangent_v"};
+    for (int axis = 0; axis < 2; ++axis) {
+      Attribute *attr = mesh->attributes.add(
+          ustring(bump_tangent_names[axis]), TypeVector, ATTR_ELEMENT_CORNER);
+      std::ranges::copy(tmpl.bump_tangents[axis], attr->data_for_write<packed_float3>());
+    }
+  }
+  if (mesh->need_attribute(scene, ATTR_STD_GENERATED)) {
+    Attribute *attr = mesh->attributes.add(ATTR_STD_GENERATED);
+    std::copy_n(mesh->get_position(), mesh->num_verts(), attr->data_for_write<packed_float3>());
+  }
+}
+
+static void xml_read_mesh_template(const XMLReadState &state, const xml_node node)
+{
+  if (state.object) {
+    throw std::invalid_argument("Mesh templates cannot be nested inside an object.");
+  }
+  if (node.first_child()) {
+    throw std::invalid_argument("Mesh templates cannot have child nodes.");
+  }
+  string name;
+  if (!xml_read_string(&name, node, "name") || name.empty()) {
+    throw std::invalid_argument("Mesh template requires a non-empty name.");
+  }
+  if (state.mesh_templates.find(name) != state.mesh_templates.end()) {
+    throw std::invalid_argument("Duplicate mesh template name.");
+  }
+  XMLMeshTemplate tmpl;
+  xml_parse_mesh_template_data(node, tmpl);
+  state.mesh_templates.emplace(std::move(name), std::move(tmpl));
+}
+
 static void xml_read_mesh(const XMLReadState &state, const xml_node node)
 {
   if (state.object && state.object->is_native_plane) {
@@ -691,7 +940,79 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
   if (state.object && state.object->get_geometry()->is_hair()) {
     throw std::invalid_argument("A strand object cannot also contain a mesh.");
   }
+  if (const xml_attribute ref_attr = node.attribute("ref")) {
+    if (node.first_child() || !state.shader) {
+      throw std::invalid_argument("Instanced mesh requires a surface shader and no child nodes.");
+    }
+    const char *inline_attrs[] = {"P",
+                                  "verts",
+                                  "nverts",
+                                  "N",
+                                  "UV",
+                                  "uv",
+                                  "T",
+                                  "TS",
+                                  Attribute::standard_name(ATTR_STD_UV_TANGENT),
+                                  Attribute::standard_name(ATTR_STD_UV_TANGENT_SIGN),
+                                  "subdivision",
+                                  "native_bump_tangent_u",
+                                  "native_bump_tangent_v"};
+    for (const char *attr : inline_attrs) {
+      if (node.attribute(attr)) {
+        throw std::invalid_argument(
+            "Instanced mesh reference cannot also specify inline geometry attributes.");
+      }
+    }
+    if (state.object &&
+        (state.object->get_native_fog_density() >= 0.0f || state.object->native_cap ||
+         (state.object->native_disc && state.object->native_disc->inner_radius_squared >= 0.0f)))
+    {
+      throw std::invalid_argument(
+          "Instanced mesh reference cannot be used for native fog, cap, or disc rim objects.");
+    }
+    const string ref_name = ref_attr.value();
+    const auto tmpl_it = state.mesh_templates.find(ref_name);
+    if (tmpl_it == state.mesh_templates.end()) {
+      throw std::invalid_argument("Unknown mesh template reference.");
+    }
+    const auto key = std::make_tuple(ref_name, state.shader, state.smooth);
+    Mesh *mesh = nullptr;
+    const auto mesh_it = state.instanced_meshes.find(key);
+    if (mesh_it != state.instanced_meshes.end()) {
+      mesh = mesh_it->second;
+    }
+    else {
+      mesh = state.scene->create_node<Mesh>();
+      array<Node *> used_shaders;
+      used_shaders.push_back_slow(state.shader);
+      mesh->set_used_shaders(used_shaders);
+      xml_populate_mesh_from_template(state.scene, mesh, tmpl_it->second, state.smooth, 0);
+      state.instanced_meshes.emplace(key, mesh);
+      state.instanced_mesh_set.insert(mesh);
+    }
+    if (state.object) {
+      Geometry *placeholder = state.object->get_geometry();
+      if (!placeholder || !placeholder->is_mesh() || !placeholder->get_used_shaders().empty()) {
+        throw std::invalid_argument("Instanced mesh object placeholder must be an unused mesh.");
+      }
+      state.object->set_geometry(mesh);
+      state.object->set_tfm(state.tfm);
+      state.scene->delete_node(placeholder);
+    }
+    else {
+      Object *object = state.scene->create_node<Object>();
+      object->set_geometry(mesh);
+      object->set_tfm(state.tfm);
+    }
+    return;
+  }
   /* add mesh */
+  if (state.object && state.object->get_geometry() && state.object->get_geometry()->is_mesh() &&
+      state.instanced_mesh_set.count(static_cast<Mesh *>(state.object->get_geometry())))
+  {
+    throw std::invalid_argument(
+        "Cannot mix inline mesh geometry with an instanced mesh object.");
+  }
   Mesh *mesh = xml_add_mesh(state.scene, state.tfm, state.object);
   array<Node *> used_shaders = mesh->get_used_shaders();
   const bool disc_rim = state.object && state.object->native_disc &&
@@ -2629,6 +2950,9 @@ static void xml_read_scene(XMLReadState &state, const xml_node scene_node)
     else if (string_iequals(node.name(), "native_fog_light")) {
       xml_read_native_fog_light(state, node);
     }
+    else if (string_iequals(node.name(), "mesh_template")) {
+      xml_read_mesh_template(state, node);
+    }
     else if (string_iequals(node.name(), "mesh")) {
       xml_read_mesh(state, node);
     }
@@ -3203,7 +3527,15 @@ bool xml_read_file(Scene *scene, const char *filepath, const bool has_field_inpu
   bool native_fog_transparent_film = false;
   std::map<const Object *, int> native_cap_planes;
   vector<XMLReadState::NativeCapOwner> native_cap_owners;
-  XMLReadState state(native_fog_transparent_film, native_cap_planes, native_cap_owners);
+  std::map<string, XMLMeshTemplate> mesh_templates;
+  std::map<std::tuple<string, Shader *, bool>, Mesh *> instanced_meshes;
+  std::set<Mesh *> instanced_mesh_set;
+  XMLReadState state(native_fog_transparent_film,
+                     native_cap_planes,
+                     native_cap_owners,
+                     mesh_templates,
+                     instanced_meshes,
+                     instanced_mesh_set);
 
   state.scene = scene;
   state.tfm = transform_identity();

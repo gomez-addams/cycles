@@ -1019,6 +1019,7 @@ static void options_parse(const int argc, const char **argv)
     printf("XML: light_visibility\n");
     printf("XML: native_receive_shadows\n");
     printf("XML: native_bump_tangents\n");
+    printf("XML: mesh_instancing\n");
     if (ssname == "svm") {
       printf("Shader node: scanline_uv\n");
       printf("Light Path: receiver_light_set\n");
