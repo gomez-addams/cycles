@@ -636,6 +636,7 @@ ccl_device
       mnee_vertex_count,
       is_constant_light_shader);
 
+  bool wrote_light_receiver = false;
   if (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE) {
     float3 cone = INTEGRATOR_STATE(state, path, native_texture_cone);
     if (cone.y >= 0.0f) {
@@ -655,6 +656,7 @@ ccl_device
           INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_normal) = sd->N;
           INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_world_spot) =
               world_spot;
+          wrote_light_receiver = true;
         }
       }
       if (native_sun_shadow) {
@@ -674,6 +676,16 @@ ccl_device
       }
       INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_texture_cone) = cone;
     }
+  }
+  if (!wrote_light_receiver &&
+      (kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_LIGHT_RECEIVER) &&
+      !is_constant_light_shader && mnee_vertex_count == 0 &&
+      (ls.type == LIGHT_SUN || ls.type == LIGHT_SPOT ||
+       (ls.type == LIGHT_POINT && !(kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_TEXTURE_CONE))))
+  {
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_position) = sd->P;
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_normal) = sd->N;
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, native_light_receiver_world_spot) = 0.0f;
   }
 
   if ((kernel_data.kernel_features & KERNEL_FEATURE_NATIVE_SHADOW_THROUGH) &&
