@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <optional>
+#include <vector>
 
 #include "app/native_raydiosity_reduction.h"
 #include "session/output_driver.h"
@@ -25,6 +26,11 @@ class OIIOOutputDriver : public OutputDriver {
  public:
   using LogFunction = std::function<void(const string &)>;
 
+  struct RenderLayerPass {
+    string name;
+    int channels = 0;
+  };
+
   struct RaydiosityReduction {
     std::optional<NativeRaydiosityAccumulator> accumulator;
     int first = 0;
@@ -41,6 +47,8 @@ class OIIOOutputDriver : public OutputDriver {
                    bool field_input_straight,
                    bool raw_camera_sample_field,
                    RaydiosityReduction raydiosity_reduction,
+                   const string_view render_layers_filepath,
+                   std::vector<RenderLayerPass> render_layers,
                    LogFunction log);
   ~OIIOOutputDriver() override;
 
@@ -53,11 +61,14 @@ class OIIOOutputDriver : public OutputDriver {
                   const string &pass,
                   bool depth,
                   float *pixels = nullptr);
+  bool write_render_layers(const Tile &tile);
   string filepath_;
   string pass_;
   string depth_filepath_;
   string field_input_filepath_;
   string native_parent_filepath_;
+  string render_layers_filepath_;
+  std::vector<RenderLayerPass> render_layers_;
   const Scene *native_parent_scene_;
   bool field_input_straight_;
   bool raw_camera_sample_field_;

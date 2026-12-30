@@ -28,12 +28,16 @@ OIIOOutputDriver::OIIOOutputDriver(const string_view filepath,
                                    const bool field_input_straight,
                                    const bool raw_camera_sample_field,
                                    const RaydiosityReduction raydiosity_reduction,
+                                   const string_view render_layers_filepath,
+                                   std::vector<RenderLayerPass> render_layers,
                                    LogFunction log)
     : filepath_(filepath),
       pass_(pass),
       depth_filepath_(depth_filepath),
       field_input_filepath_(field_input_filepath),
       native_parent_filepath_(native_parent_filepath),
+      render_layers_filepath_(render_layers_filepath),
+      render_layers_(std::move(render_layers)),
       native_parent_scene_(native_parent_scene),
       field_input_straight_(field_input_straight),
       raw_camera_sample_field_(raw_camera_sample_field),
@@ -58,7 +62,8 @@ void OIIOOutputDriver::write_render_tile(const Tile &tile)
   bool ok = (temporary_parent.empty() || write_native_parent_records(tile, temporary_parent)) &&
             (field_input_straight_ || write_pass(tile, filepath_, pass_, false)) &&
             (depth_filepath_.empty() || write_pass(tile, depth_filepath_, "depth", true)) &&
-            (field_input_filepath_.empty() || write_field_input(tile));
+            (field_input_filepath_.empty() || write_field_input(tile)) &&
+            (render_layers_filepath_.empty() || write_render_layers(tile));
   if (!temporary_parent.empty()) {
     if (ok) {
       string error;
@@ -72,6 +77,49 @@ void OIIOOutputDriver::write_render_tile(const Tile &tile)
     }
   }
   failed_ |= !ok;
+}
+
+bool OIIOOutputDriver::write_render_layers(const Tile &tile)
+{
+  const string temporary = render_layers_filepath_ + ".tmp-" + OIIO::Filesystem::unique_path();
+  std::ofstream stream(temporary, std::ios::binary);
+  const int width = tile.size.x;
+  const int height = tile.size.y;
+  stream << "CYCLES_LAYERS_V1\n" << width << ' ' << height << ' ' << render_layers_.size() << '\n';
+  for (const auto &layer : render_layers_) {
+    if (layer.channels <= 0 || layer.name.empty()) {
+      log_("Invalid render layer specification");
+      stream.close();
+      OIIO::Filesystem::remove(temporary);
+      return false;
+    }
+    const size_t stride = size_t(width) * size_t(layer.channels);
+    vector<float> plane(stride * size_t(height));
+    if (!stream || !tile.get_pass_pixels(layer.name, layer.channels, plane.data())) {
+      log_(string_printf("Failed to read render layer pass %s", layer.name.c_str()));
+      stream.close();
+      OIIO::Filesystem::remove(temporary);
+      return false;
+    }
+    stream << layer.name << ' ' << layer.channels << '\n';
+    for (int row = height - 1; row >= 0 && stream; --row) {
+      stream.write(reinterpret_cast<const char *>(plane.data() + size_t(row) * stride),
+                   stride * sizeof(float));
+    }
+  }
+  stream.close();
+  if (!stream) {
+    log_(string_printf("Failed to write render layers %s", render_layers_filepath_.c_str()));
+    OIIO::Filesystem::remove(temporary);
+    return false;
+  }
+  string error;
+  if (!OIIO::Filesystem::rename(temporary, render_layers_filepath_, error)) {
+    log_(string_printf("Failed to publish render layers: %s", error.c_str()));
+    OIIO::Filesystem::remove(temporary);
+    return false;
+  }
+  return true;
 }
 
 bool OIIOOutputDriver::write_native_parent_records(const Tile &tile, const string &path)

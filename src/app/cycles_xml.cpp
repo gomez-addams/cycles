@@ -8,9 +8,11 @@
 #include <cerrno>
 #include <climits>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <set>
@@ -81,19 +83,22 @@ struct XMLReadState : public XMLReader {
   std::map<string, XMLMeshTemplate> &mesh_templates;
   std::map<std::tuple<string, Shader *, bool>, Mesh *> &instanced_meshes;
   std::set<Mesh *> &instanced_mesh_set;
+  std::map<string, vector<uint8_t>> &binary_mesh_files;
 
   XMLReadState(bool &native_fog_transparent_film,
                std::map<const Object *, int> &native_cap_planes,
                vector<NativeCapOwner> &native_cap_owners,
                std::map<string, XMLMeshTemplate> &mesh_templates,
                std::map<std::tuple<string, Shader *, bool>, Mesh *> &instanced_meshes,
-               std::set<Mesh *> &instanced_mesh_set)
+               std::set<Mesh *> &instanced_mesh_set,
+               std::map<string, vector<uint8_t>> &binary_mesh_files)
       : native_fog_transparent_film(native_fog_transparent_film),
         native_cap_planes(native_cap_planes),
         native_cap_owners(native_cap_owners),
         mesh_templates(mesh_templates),
         instanced_meshes(instanced_meshes),
-        instanced_mesh_set(instanced_mesh_set)
+        instanced_mesh_set(instanced_mesh_set),
+        binary_mesh_files(binary_mesh_files)
   {
     tfm = transform_identity();
   }
@@ -452,6 +457,12 @@ static void xml_read_shader_graph(XMLReadState &state, Shader *shader, const xml
     }
 
     xml_read_node(graph_reader, snode, node);
+
+    if (node_name == "aov_output") {
+      if (const xml_attribute aov_attr = node.attribute("aov_name")) {
+        static_cast<OutputAOVNode *>(snode)->set_name(ustring(aov_attr.value()));
+      }
+    }
 
     if (node_name == "refraction_bsdf" &&
         (node.attribute("native_dynamic_transparency") || node.attribute("native_dynamic_threshold")))
@@ -909,6 +920,218 @@ static void xml_populate_mesh_from_template(
   }
 }
 
+static constexpr uint32_t kBinaryMeshMagic = 0x314D4243u; /* 'CBM1' little-endian */
+static constexpr uint32_t kBinaryMeshVersion = 1u;
+static constexpr uint32_t kBinaryKindMesh = 1u;
+static constexpr uint32_t kBinaryKindStrands = 2u;
+
+static constexpr uint32_t kBinaryMeshFlagVN = 1u << 0;
+static constexpr uint32_t kBinaryMeshFlagUV = 1u << 1;
+static constexpr uint32_t kBinaryMeshFlagBumpTangents = 1u << 2;
+static constexpr uint32_t kBinaryMeshFlagTangent = 1u << 3;
+
+static constexpr uint32_t kBinaryStrandFlagUV = 1u << 0;
+static constexpr uint32_t kBinaryStrandFlagUVRadius = 1u << 1;
+static constexpr uint32_t kBinaryStrandFlagUVOrientation = 1u << 2;
+
+static bool xml_has_binary_mesh_attrs(const xml_node node)
+{
+  return node.attribute("binary_file") || node.attribute("binary_offset");
+}
+
+static const vector<uint8_t> &xml_load_binary_mesh_file(const XMLReadState &state,
+                                                        const xml_node node,
+                                                        uint64_t &out_offset)
+{
+  const xml_attribute file_attr = node.attribute("binary_file");
+  const xml_attribute offset_attr = node.attribute("binary_offset");
+  if (!file_attr || !offset_attr) {
+    throw std::invalid_argument("Binary mesh requires both binary_file and binary_offset.");
+  }
+  const string filename = file_attr.value();
+  if (filename.empty()) {
+    throw std::invalid_argument("Binary mesh binary_file must be non-empty.");
+  }
+  const char *offset_str = offset_attr.value();
+  if (!offset_str || *offset_str == '\0' || !std::isdigit(static_cast<unsigned char>(*offset_str))) {
+    throw std::invalid_argument("Invalid binary mesh offset.");
+  }
+  char *end = nullptr;
+  errno = 0;
+  const unsigned long long parsed_offset = std::strtoull(offset_str, &end, 10);
+  if (errno != 0 || end == offset_str || *end != '\0' || parsed_offset < 8u ||
+      (parsed_offset % 8u) != 0u)
+  {
+    throw std::invalid_argument("Binary mesh offset must be an 8-byte aligned integer >= 8.");
+  }
+  out_offset = static_cast<uint64_t>(parsed_offset);
+
+  const string full_path = path_join(state.base, filename);
+  auto it = state.binary_mesh_files.find(full_path);
+  if (it != state.binary_mesh_files.end()) {
+    return it->second;
+  }
+  std::ifstream stream(full_path, std::ios::binary | std::ios::ate);
+  if (!stream) {
+    throw std::invalid_argument("Could not open binary mesh file: " + filename);
+  }
+  const std::streampos file_size = stream.tellg();
+  if (file_size < 8) {
+    throw std::invalid_argument("Binary mesh file is truncated: " + filename);
+  }
+  vector<uint8_t> bytes(static_cast<size_t>(file_size));
+  stream.seekg(0, std::ios::beg);
+  if (!stream.read(reinterpret_cast<char *>(bytes.data()), file_size)) {
+    throw std::invalid_argument("Could not read binary mesh file: " + filename);
+  }
+  uint32_t magic = 0;
+  uint32_t version = 0;
+  std::memcpy(&magic, bytes.data(), sizeof(magic));
+  std::memcpy(&version, bytes.data() + 4, sizeof(version));
+  if (magic != kBinaryMeshMagic || version != kBinaryMeshVersion) {
+    throw std::invalid_argument("Invalid binary mesh file header: " + filename);
+  }
+  return state.binary_mesh_files.emplace(full_path, std::move(bytes)).first->second;
+}
+
+static const uint8_t *xml_binary_slice(const vector<uint8_t> &bytes,
+                                       uint64_t &cursor,
+                                       const uint64_t count,
+                                       const uint64_t elem_size)
+{
+  if (elem_size != 0 && count > (std::numeric_limits<uint64_t>::max() / elem_size)) {
+    throw std::invalid_argument("Binary mesh array size overflow.");
+  }
+  const uint64_t size = count * elem_size;
+  if (cursor > bytes.size() || size > bytes.size() - cursor) {
+    throw std::invalid_argument("Binary mesh record extends past end of file.");
+  }
+  const uint8_t *ptr = bytes.data() + cursor;
+  cursor += size;
+  return ptr;
+}
+
+static void xml_read_binary_mesh_template_data(const XMLReadState &state,
+                                               const xml_node node,
+                                               XMLMeshTemplate &tmpl)
+{
+  const char *inline_attrs[] = {"P",
+                                "verts",
+                                "nverts",
+                                "N",
+                                "UV",
+                                "uv",
+                                "T",
+                                "TS",
+                                Attribute::standard_name(ATTR_STD_UV_TANGENT),
+                                Attribute::standard_name(ATTR_STD_UV_TANGENT_SIGN),
+                                "subdivision",
+                                "native_bump_tangent_u",
+                                "native_bump_tangent_v"};
+  for (const char *attr : inline_attrs) {
+    if (node.attribute(attr)) {
+      throw std::invalid_argument("Binary mesh cannot also specify inline geometry attributes.");
+    }
+  }
+  uint64_t cursor = 0;
+  const vector<uint8_t> &bytes = xml_load_binary_mesh_file(state, node, cursor);
+  uint32_t header[5] = {};
+  const uint8_t *hdr_ptr = xml_binary_slice(bytes, cursor, 5, sizeof(uint32_t));
+  std::memcpy(header, hdr_ptr, sizeof(header));
+  if (header[0] != kBinaryMeshMagic || header[1] != kBinaryKindMesh) {
+    throw std::invalid_argument("Invalid binary mesh record header.");
+  }
+  const uint64_t num_verts = header[2];
+  const uint64_t num_triangles = header[3];
+  const uint32_t flags = header[4];
+  const uint32_t known_flags = kBinaryMeshFlagVN | kBinaryMeshFlagUV |
+                               kBinaryMeshFlagBumpTangents | kBinaryMeshFlagTangent;
+  if ((flags & ~known_flags) != 0 || num_verts == 0 || num_triangles == 0 ||
+      num_verts > static_cast<uint64_t>(std::numeric_limits<int>::max()) ||
+      num_triangles > static_cast<uint64_t>(std::numeric_limits<int>::max() / 3))
+  {
+    throw std::invalid_argument("Invalid binary mesh dimensions or flags.");
+  }
+
+  const uint8_t *p_ptr = xml_binary_slice(bytes, cursor, num_verts * 3, sizeof(float));
+  const uint8_t *t_ptr = xml_binary_slice(bytes, cursor, num_triangles * 3, sizeof(int32_t));
+  tmpl.P.resize(num_verts);
+  for (size_t i = 0; i < num_verts; ++i) {
+    float xyz[3];
+    std::memcpy(xyz, p_ptr + i * 3 * sizeof(float), sizeof(xyz));
+    if (!std::isfinite(xyz[0]) || !std::isfinite(xyz[1]) || !std::isfinite(xyz[2])) {
+      throw std::invalid_argument("Non-finite vertex position in binary mesh.");
+    }
+    tmpl.P[i] = make_float3(xyz[0], xyz[1], xyz[2]);
+  }
+  tmpl.triangles.resize(num_triangles * 3);
+  std::memcpy(tmpl.triangles.data(), t_ptr, num_triangles * 3 * sizeof(int32_t));
+  for (const int idx : tmpl.triangles) {
+    if (idx < 0 || static_cast<uint64_t>(idx) >= num_verts) {
+      throw std::invalid_argument("Out-of-range triangle index in binary mesh.");
+    }
+  }
+  if (flags & kBinaryMeshFlagVN) {
+    const uint8_t *vn_ptr = xml_binary_slice(bytes, cursor, num_verts * 3, sizeof(float));
+    tmpl.VN.resize(num_verts);
+    for (size_t i = 0; i < num_verts; ++i) {
+      float n[3];
+      std::memcpy(n, vn_ptr + i * 3 * sizeof(float), sizeof(n));
+      if (!std::isfinite(n[0]) || !std::isfinite(n[1]) || !std::isfinite(n[2])) {
+        throw std::invalid_argument("Non-finite vertex normal in binary mesh.");
+      }
+      tmpl.VN[i] = packed_normal(make_float3(n[0], n[1], n[2]));
+    }
+  }
+  if (flags & kBinaryMeshFlagUV) {
+    const uint8_t *uv_ptr = xml_binary_slice(bytes, cursor, num_triangles * 3 * 2, sizeof(float));
+    tmpl.UV.resize(num_triangles * 3);
+    for (size_t i = 0; i < num_triangles * 3; ++i) {
+      float uv[2];
+      std::memcpy(uv, uv_ptr + i * 2 * sizeof(float), sizeof(uv));
+      if (!std::isfinite(uv[0]) || !std::isfinite(uv[1])) {
+        throw std::invalid_argument("Non-finite UV coordinate in binary mesh.");
+      }
+      tmpl.UV[i] = make_float2(uv[0], uv[1]);
+    }
+  }
+  if (flags & kBinaryMeshFlagBumpTangents) {
+    for (int axis = 0; axis < 2; ++axis) {
+      const uint8_t *bt_ptr = xml_binary_slice(bytes, cursor, num_triangles * 3 * 3, sizeof(float));
+      tmpl.bump_tangents[axis].resize(num_triangles * 3);
+      for (size_t i = 0; i < num_triangles * 3; ++i) {
+        float tv[3];
+        std::memcpy(tv, bt_ptr + i * 3 * sizeof(float), sizeof(tv));
+        if (!std::isfinite(tv[0]) || !std::isfinite(tv[1]) || !std::isfinite(tv[2])) {
+          throw std::invalid_argument("Non-finite bump tangent in binary mesh.");
+        }
+        tmpl.bump_tangents[axis][i] = make_float3(tv[0], tv[1], tv[2]);
+      }
+    }
+    tmpl.has_bump_tangents = true;
+  }
+  if (flags & kBinaryMeshFlagTangent) {
+    const uint8_t *tan_ptr = xml_binary_slice(bytes, cursor, num_triangles * 3 * 3, sizeof(float));
+    const uint8_t *sign_ptr = xml_binary_slice(bytes, cursor, num_triangles * 3, sizeof(float));
+    tmpl.T.resize(num_triangles * 3);
+    tmpl.TS.resize(num_triangles * 3);
+    for (size_t i = 0; i < num_triangles * 3; ++i) {
+      float tv[3];
+      std::memcpy(tv, tan_ptr + i * 3 * sizeof(float), sizeof(tv));
+      if (!std::isfinite(tv[0]) || !std::isfinite(tv[1]) || !std::isfinite(tv[2])) {
+        throw std::invalid_argument("Non-finite UV tangent in binary mesh.");
+      }
+      tmpl.T[i] = make_float3(tv[0], tv[1], tv[2]);
+    }
+    std::memcpy(tmpl.TS.data(), sign_ptr, num_triangles * 3 * sizeof(float));
+    for (const float s : tmpl.TS) {
+      if (!std::isfinite(s)) {
+        throw std::invalid_argument("Non-finite UV tangent sign in binary mesh.");
+      }
+    }
+  }
+}
+
 static void xml_read_mesh_template(const XMLReadState &state, const xml_node node)
 {
   if (state.object) {
@@ -925,7 +1148,12 @@ static void xml_read_mesh_template(const XMLReadState &state, const xml_node nod
     throw std::invalid_argument("Duplicate mesh template name.");
   }
   XMLMeshTemplate tmpl;
-  xml_parse_mesh_template_data(node, tmpl);
+  if (xml_has_binary_mesh_attrs(node)) {
+    xml_read_binary_mesh_template_data(state, node, tmpl);
+  }
+  else {
+    xml_parse_mesh_template_data(node, tmpl);
+  }
   state.mesh_templates.emplace(std::move(name), std::move(tmpl));
 }
 
@@ -956,7 +1184,9 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
                                   Attribute::standard_name(ATTR_STD_UV_TANGENT_SIGN),
                                   "subdivision",
                                   "native_bump_tangent_u",
-                                  "native_bump_tangent_v"};
+                                  "native_bump_tangent_v",
+                                  "binary_file",
+                                  "binary_offset"};
     for (const char *attr : inline_attrs) {
       if (node.attribute(attr)) {
         throw std::invalid_argument(
@@ -1031,6 +1261,31 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
   /* read state */
   const int shader = 0;
   const bool smooth = state.smooth;
+
+  if (xml_has_binary_mesh_attrs(node)) {
+    XMLMeshTemplate tmpl;
+    xml_read_binary_mesh_template_data(state, node, tmpl);
+    if (disc_rim) {
+      const vector<int> expected = {0, 1, 2, 0, 2, 3};
+      if (tmpl.P.size() != 4 || tmpl.triangles != expected) {
+        throw std::invalid_argument("Invalid native disc rim proxy triangles.");
+      }
+    }
+    if (native_fog) {
+      const float3 a = transform_get_column(&state.tfm, 0);
+      const float3 b = transform_get_column(&state.tfm, 1);
+      const float3 c = transform_get_column(&state.tfm, 2);
+      const float determinant = dot(a, cross(b, c));
+      if (!std::isfinite(determinant) || determinant <= 0.0f) {
+        throw std::invalid_argument(
+            "Native Fog requires a non-subdivided, non-mirrored boundary mesh.");
+      }
+      vector<int> nverts(tmpl.triangles.size() / 3, 3);
+      xml_validate_native_fog_mesh(tmpl.P, tmpl.triangles, nverts);
+    }
+    xml_populate_mesh_from_template(state.scene, mesh, tmpl, smooth, shader);
+    return;
+  }
 
   /* read vertices and polygons */
   vector<packed_float3> P;
@@ -1427,45 +1682,162 @@ static void xml_read_native_strands(const XMLReadState &state, const xml_node no
     return values;
   };
 
-  const vector<float> xyz = read_floats("P");
-  const vector<float> radii = read_floats("radius");
-  if (radii.empty() || xyz.size() % 3 != 0 || xyz.size() / 3 != radii.size() ||
-      radii.size() > std::numeric_limits<int>::max())
-  {
-    throw std::invalid_argument("Native strands require one radius per position.");
-  }
-  const int vertex_count = int(radii.size());
   vector<packed_float3> positions;
-  positions.reserve(vertex_count);
-  for (int i = 0; i < vertex_count; ++i) {
-    const size_t j = 3 * size_t(i);
-    const float3 p = make_float3(xyz[j], xyz[j + 1], xyz[j + 2]);
-    if (radii[i] < 0.0f || !isfinite_safe(len_squared(p)) ||
-        !isfinite_safe(sqr(radii[i])))
-    {
-      throw std::invalid_argument("Unrepresentable native strand position or radius.");
-    }
-    positions.push_back(p);
-  }
-
+  vector<float> radii;
   array<int> first_keys;
-  std::istringstream input(node.attribute("nverts").value());
-  string token;
-  int first = 0;
-  while (input >> token) {
-    const char *start = token.c_str();
-    char *end = nullptr;
-    const long count = std::strtol(start, &end, 10);
-    if (start == end || *end != '\0' || count < 2 || count > 2000 ||
-        count > vertex_count - first)
-    {
-      throw std::invalid_argument("Invalid native strand vertex count.");
+  array<KernelNativeStrandUV> uv_data;
+  int vertex_count = 0;
+
+  if (xml_has_binary_mesh_attrs(node)) {
+    const char *inline_attrs[] = {"P", "radius", "nverts", "uv", "uv_radius", "uv_orientation"};
+    for (const char *attr : inline_attrs) {
+      if (node.attribute(attr)) {
+        throw std::invalid_argument("Binary native strands cannot also specify inline attributes.");
+      }
     }
-    first_keys.push_back_slow(first);
-    first += int(count);
+    uint64_t cursor = 0;
+    const vector<uint8_t> &bytes = xml_load_binary_mesh_file(state, node, cursor);
+    uint32_t header[5] = {};
+    const uint8_t *hdr_ptr = xml_binary_slice(bytes, cursor, 5, sizeof(uint32_t));
+    std::memcpy(header, hdr_ptr, sizeof(header));
+    if (header[0] != kBinaryMeshMagic || header[1] != kBinaryKindStrands) {
+      throw std::invalid_argument("Invalid binary native strands record header.");
+    }
+    const uint64_t num_keys = header[2];
+    const uint64_t num_curves = header[3];
+    const uint32_t flags = header[4];
+    const uint32_t known_flags = kBinaryStrandFlagUV | kBinaryStrandFlagUVRadius |
+                                 kBinaryStrandFlagUVOrientation;
+    if ((flags & ~known_flags) != 0 || num_keys == 0 || num_curves == 0 ||
+        num_keys > static_cast<uint64_t>(std::numeric_limits<int>::max()) ||
+        num_curves > static_cast<uint64_t>(std::numeric_limits<int>::max()))
+    {
+      throw std::invalid_argument("Invalid binary native strands dimensions or flags.");
+    }
+    const bool has_uv = (flags & known_flags) != 0;
+    if (has_uv && (flags & known_flags) != known_flags) {
+      throw std::invalid_argument("Native strands require one complete UV placement per strand.");
+    }
+    vertex_count = int(num_keys);
+    const uint8_t *p_ptr = xml_binary_slice(bytes, cursor, num_keys * 3, sizeof(float));
+    const uint8_t *r_ptr = xml_binary_slice(bytes, cursor, num_keys, sizeof(float));
+    const uint8_t *c_ptr = xml_binary_slice(bytes, cursor, num_curves, sizeof(int32_t));
+    positions.reserve(vertex_count);
+    radii.resize(vertex_count);
+    std::memcpy(radii.data(), r_ptr, num_keys * sizeof(float));
+    for (int i = 0; i < vertex_count; ++i) {
+      float xyz[3];
+      std::memcpy(xyz, p_ptr + size_t(i) * 3 * sizeof(float), sizeof(xyz));
+      const float3 p = make_float3(xyz[0], xyz[1], xyz[2]);
+      if (!std::isfinite(xyz[0]) || !std::isfinite(xyz[1]) || !std::isfinite(xyz[2]) ||
+          !std::isfinite(radii[i]) || radii[i] < 0.0f || !isfinite_safe(len_squared(p)) ||
+          !isfinite_safe(sqr(radii[i])))
+      {
+        throw std::invalid_argument("Unrepresentable native strand position or radius.");
+      }
+      positions.push_back(p);
+    }
+    vector<int32_t> counts(num_curves);
+    std::memcpy(counts.data(), c_ptr, num_curves * sizeof(int32_t));
+    int first = 0;
+    for (const int32_t count : counts) {
+      if (count < 2 || count > 2000 || count > vertex_count - first) {
+        throw std::invalid_argument("Invalid native strand vertex count.");
+      }
+      first_keys.push_back_slow(first);
+      first += int(count);
+    }
+    if (first != vertex_count) {
+      throw std::invalid_argument("Native strand counts must cover every position.");
+    }
+    if (has_uv) {
+      const uint8_t *uv_ptr = xml_binary_slice(bytes, cursor, num_curves * 2, sizeof(float));
+      const uint8_t *fp_ptr = xml_binary_slice(bytes, cursor, num_curves * 2, sizeof(float));
+      const uint8_t *or_ptr = xml_binary_slice(bytes, cursor, num_curves * 3, sizeof(float));
+      uv_data.resize(num_curves);
+      for (size_t i = 0; i < num_curves; ++i) {
+        float uv[2], fp[2], orient_raw[3];
+        std::memcpy(uv, uv_ptr + i * 2 * sizeof(float), sizeof(uv));
+        std::memcpy(fp, fp_ptr + i * 2 * sizeof(float), sizeof(fp));
+        std::memcpy(orient_raw, or_ptr + i * 3 * sizeof(float), sizeof(orient_raw));
+        const float3 orient = make_float3(orient_raw[0], orient_raw[1], orient_raw[2]);
+        if (!std::isfinite(uv[0]) || !std::isfinite(uv[1]) || !std::isfinite(fp[0]) ||
+            !std::isfinite(fp[1]) || !std::isfinite(orient_raw[0]) ||
+            !std::isfinite(orient_raw[1]) || !std::isfinite(orient_raw[2]) ||
+            !isfinite_safe(len_squared(orient)) || len_squared(orient) == 0.0f ||
+            fp[0] < 0.0f || fp[1] < 0.0f)
+        {
+          throw std::invalid_argument("Invalid native strand UV placement.");
+        }
+        uv_data[i] = {make_float4(uv[0], uv[1], fp[0], fp[1]), packed_float3(orient)};
+      }
+    }
   }
-  if (first != vertex_count) {
-    throw std::invalid_argument("Native strand counts must cover every position.");
+  else {
+    const vector<float> xyz = read_floats("P");
+    radii = read_floats("radius");
+    if (radii.empty() || xyz.size() % 3 != 0 || xyz.size() / 3 != radii.size() ||
+        radii.size() > std::numeric_limits<int>::max())
+    {
+      throw std::invalid_argument("Native strands require one radius per position.");
+    }
+    vertex_count = int(radii.size());
+    positions.reserve(vertex_count);
+    for (int i = 0; i < vertex_count; ++i) {
+      const size_t j = 3 * size_t(i);
+      const float3 p = make_float3(xyz[j], xyz[j + 1], xyz[j + 2]);
+      if (radii[i] < 0.0f || !isfinite_safe(len_squared(p)) ||
+          !isfinite_safe(sqr(radii[i])))
+      {
+        throw std::invalid_argument("Unrepresentable native strand position or radius.");
+      }
+      positions.push_back(p);
+    }
+
+    std::istringstream input(node.attribute("nverts").value());
+    string token;
+    int first = 0;
+    while (input >> token) {
+      const char *start = token.c_str();
+      char *end = nullptr;
+      const long count = std::strtol(start, &end, 10);
+      if (start == end || *end != '\0' || count < 2 || count > 2000 ||
+          count > vertex_count - first)
+      {
+        throw std::invalid_argument("Invalid native strand vertex count.");
+      }
+      first_keys.push_back_slow(first);
+      first += int(count);
+    }
+    if (first != vertex_count) {
+      throw std::invalid_argument("Native strand counts must cover every position.");
+    }
+
+    const bool has_uv = node.attribute("uv") || node.attribute("uv_radius") ||
+                        node.attribute("uv_orientation");
+    if (has_uv) {
+      const vector<float> uv = read_floats("uv");
+      const vector<float> footprint = read_floats("uv_radius");
+      const vector<float> orientation = read_floats("uv_orientation");
+      if (uv.size() != first_keys.size() * 2 || footprint.size() != uv.size() ||
+          orientation.size() != first_keys.size() * 3)
+      {
+        throw std::invalid_argument("Native strands require one complete UV placement per strand.");
+      }
+      uv_data.resize(first_keys.size());
+      for (size_t i = 0; i < first_keys.size(); ++i) {
+        const float3 orient = make_float3(
+            orientation[3 * i], orientation[3 * i + 1], orientation[3 * i + 2]);
+        if (!isfinite_safe(len_squared(orient)) || len_squared(orient) == 0.0f ||
+            footprint[2 * i] < 0.0f || footprint[2 * i + 1] < 0.0f)
+        {
+          throw std::invalid_argument("Invalid native strand UV placement.");
+        }
+        uv_data[i] = {make_float4(uv[2 * i], uv[2 * i + 1], footprint[2 * i],
+                                  footprint[2 * i + 1]),
+                      packed_float3(orient)};
+      }
+    }
   }
 
   /* The bisector can move the end of a tapered cone beyond its control point.
@@ -1505,33 +1877,6 @@ static void xml_read_native_strands(const XMLReadState &state, const xml_node no
   }
   if (!isfinite_safe(bound_scale * *std::max_element(radii.begin(), radii.end()))) {
     throw std::invalid_argument("Unrepresentable native strand bounds.");
-  }
-
-  const bool has_uv = node.attribute("uv") || node.attribute("uv_radius") ||
-                      node.attribute("uv_orientation");
-  array<KernelNativeStrandUV> uv_data;
-  if (has_uv) {
-    const vector<float> uv = read_floats("uv");
-    const vector<float> footprint = read_floats("uv_radius");
-    const vector<float> orientation = read_floats("uv_orientation");
-    if (uv.size() != first_keys.size() * 2 || footprint.size() != uv.size() ||
-        orientation.size() != first_keys.size() * 3)
-    {
-      throw std::invalid_argument("Native strands require one complete UV placement per strand.");
-    }
-    uv_data.resize(first_keys.size());
-    for (size_t i = 0; i < first_keys.size(); ++i) {
-      const float3 orient = make_float3(
-          orientation[3 * i], orientation[3 * i + 1], orientation[3 * i + 2]);
-      if (!isfinite_safe(len_squared(orient)) || len_squared(orient) == 0.0f ||
-          footprint[2 * i] < 0.0f || footprint[2 * i + 1] < 0.0f)
-      {
-        throw std::invalid_argument("Invalid native strand UV placement.");
-      }
-      uv_data[i] = {make_float4(uv[2 * i], uv[2 * i + 1], footprint[2 * i],
-                                footprint[2 * i + 1]),
-                    packed_float3(orient)};
-    }
   }
 
   Scene *scene = state.scene;
@@ -3530,12 +3875,14 @@ bool xml_read_file(Scene *scene, const char *filepath, const bool has_field_inpu
   std::map<string, XMLMeshTemplate> mesh_templates;
   std::map<std::tuple<string, Shader *, bool>, Mesh *> instanced_meshes;
   std::set<Mesh *> instanced_mesh_set;
+  std::map<string, vector<uint8_t>> binary_mesh_files;
   XMLReadState state(native_fog_transparent_film,
                      native_cap_planes,
                      native_cap_owners,
                      mesh_templates,
                      instanced_meshes,
-                     instanced_mesh_set);
+                     instanced_mesh_set,
+                     binary_mesh_files);
 
   state.scene = scene;
   state.tfm = transform_identity();

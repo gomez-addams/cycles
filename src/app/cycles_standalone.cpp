@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 
 #include "device/device.h"
@@ -61,6 +63,8 @@ struct Options {
   string depth_filepath;
   string field_input_filepath;
   string native_parent_filepath;
+  string render_layers_spec;
+  string render_layers_filepath;
   bool raw_camera_sample_field = false;
   string camera_mask_filepath;
   string camera_raster_offsets_filepath;
@@ -571,6 +575,134 @@ static void session_init()
   /* load scene */
   const bool field_input_straight = scene_init();
 
+  std::vector<OIIOOutputDriver::RenderLayerPass> parsed_render_layers;
+  struct PendingPass {
+    string name;
+    PassType type;
+    int channels;
+    bool include_albedo;
+  };
+  std::vector<PendingPass> pending_render_passes;
+  if (!options.render_layers_filepath.empty() || !options.render_layers_spec.empty()) {
+    if (options.render_layers_filepath.empty() || options.render_layers_spec.empty()) {
+      throw std::invalid_argument(
+          "Both --render-layers and --render-layers-output must be specified together.");
+    }
+    std::stringstream ss(options.render_layers_spec);
+    std::set<string> seen_render_layers;
+    string token;
+    auto validate_aov_name = [](const string &name) {
+      if (name.empty()) {
+        throw std::invalid_argument("Empty AOV pass name.");
+      }
+      if (std::any_of(name.begin(), name.end(), [](unsigned char c) {
+            return c <= 0x20 || c == 0x7f;
+          })) {
+        throw std::invalid_argument("Invalid whitespace or control character in AOV pass name: " + name);
+      }
+    };
+    auto check_unique = [&seen_render_layers](const string &name) {
+      if (!seen_render_layers.insert(name).second) {
+        throw std::invalid_argument("Duplicate --render-layers pass: " + name);
+      }
+    };
+    while (std::getline(ss, token, ',')) {
+      if (token.empty()) {
+        continue;
+      }
+      if (token.rfind("aov_color:", 0) == 0) {
+        const string name = token.substr(10);
+        validate_aov_name(name);
+        check_unique(name);
+        pending_render_passes.push_back({name, PASS_AOV_COLOR, 4, false});
+        parsed_render_layers.push_back({name, 4});
+      }
+      else if (token.rfind("aov_value:", 0) == 0) {
+        const string name = token.substr(10);
+        validate_aov_name(name);
+        check_unique(name);
+        pending_render_passes.push_back({name, PASS_AOV_VALUE, 1, false});
+        parsed_render_layers.push_back({name, 1});
+      }
+      else if (token == "diffuse_direct") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_DIFFUSE_DIRECT, 3, true});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "diffuse_indirect") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_DIFFUSE_INDIRECT, 3, true});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "glossy_direct") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_GLOSSY_DIRECT, 3, true});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "glossy_indirect") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_GLOSSY_INDIRECT, 3, true});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "transmission_direct") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_TRANSMISSION_DIRECT, 3, true});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "transmission_indirect") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_TRANSMISSION_INDIRECT, 3, true});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "volume_direct") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_VOLUME_DIRECT, 3, false});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "volume_indirect") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_VOLUME_INDIRECT, 3, false});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "emission") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_EMISSION, 3, false});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "background") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_BACKGROUND, 3, false});
+        parsed_render_layers.push_back({token, 3});
+      }
+      else if (token == "object_id") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_OBJECT_ID, 1, false});
+        parsed_render_layers.push_back({token, 1});
+      }
+      else if (token == "material_id") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_MATERIAL_ID, 1, false});
+        parsed_render_layers.push_back({token, 1});
+      }
+      else if (token == "depth") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_DEPTH, 1, false});
+        parsed_render_layers.push_back({token, 1});
+      }
+      else if (token == "primary_hit_depth") {
+        check_unique(token);
+        pending_render_passes.push_back({token, PASS_PRIMARY_HIT_DEPTH, 1, false});
+        parsed_render_layers.push_back({token, 1});
+      }
+      else {
+        throw std::invalid_argument("Unsupported --render-layers pass: " + token);
+      }
+    }
+    if (parsed_render_layers.empty()) {
+      throw std::invalid_argument("--render-layers must specify at least one pass.");
+    }
+  }
+
   if (!options.output_filepath.empty()) {
     auto output_driver = make_unique<OIIOOutputDriver>(options.output_filepath,
                                                       options.output_pass,
@@ -581,24 +713,42 @@ static void session_init()
                                                       field_input_straight,
                                                       options.raw_camera_sample_field,
                                                       options.native_raydiosity_reduction,
+                                                      options.render_layers_filepath,
+                                                      parsed_render_layers,
                                                       session_print);
     options.output_driver = output_driver.get();
     options.session->set_output_driver(std::move(output_driver));
   }
 
   /* add pass for output. */
+  std::set<string> added_passes;
   Pass *pass = options.scene->create_node<Pass>();
   pass->set_name(ustring(options.output_pass.c_str()));
   pass->set_type(PASS_COMBINED);
+  added_passes.insert(options.output_pass);
   if (!options.depth_filepath.empty()) {
     Pass *depth = options.scene->create_node<Pass>();
     depth->set_name(ustring("depth"));
     depth->set_type(PASS_DEPTH);
+    added_passes.insert("depth");
   }
   if (!options.field_input_filepath.empty()) {
     Pass *field_depth = options.scene->create_node<Pass>();
     field_depth->set_name(ustring("primary_hit_depth"));
     field_depth->set_type(PASS_PRIMARY_HIT_DEPTH);
+    added_passes.insert("primary_hit_depth");
+  }
+  for (const auto &pending : pending_render_passes) {
+    if (added_passes.count(pending.name)) {
+      continue;
+    }
+    Pass *layer_pass = options.scene->create_node<Pass>();
+    layer_pass->set_name(ustring(pending.name.c_str()));
+    layer_pass->set_type(pending.type);
+    if (pending.include_albedo) {
+      layer_pass->set_include_albedo(true);
+    }
+    added_passes.insert(pending.name);
   }
   if (!options.native_parent_filepath.empty()) {
     constexpr PassType types[] = {PASS_NATIVE_PARENT_POSITION,
@@ -887,6 +1037,12 @@ static void options_parse(const int argc, const char **argv)
   ap.arg("--depth-output %s:EXR").help("Also write a floating-point Z pass to an EXR").action([&](auto argv) {
     parse_string(argv, &options.depth_filepath);
   });
+  ap.arg("--render-layers %s:PASSES")
+      .help("Comma-separated passes/AOVs to export (e.g. diffuse_direct,aov_color:native_ambient)")
+      .action([&](auto argv) { parse_string(argv, &options.render_layers_spec); });
+  ap.arg("--render-layers-output %s:FILE")
+      .help("Write requested render layers as CYCLES_LAYERS_V1 top-down float32 planes")
+      .action([&](auto argv) { parse_string(argv, &options.render_layers_filepath); });
   ap.arg("--field-input %s:FILE")
       .help("Also write linear RGBA and nearest camera-ray depth")
       .action([&](auto argv) { parse_string(argv, &options.field_input_filepath); });
@@ -1020,6 +1176,8 @@ static void options_parse(const int argc, const char **argv)
     printf("XML: native_receive_shadows\n");
     printf("XML: native_bump_tangents\n");
     printf("XML: mesh_instancing\n");
+    printf("XML: binary_mesh\n");
+    printf("XML: render_layers\n");
     if (ssname == "svm") {
       printf("Shader node: scanline_uv\n");
       printf("Light Path: receiver_light_set\n");
