@@ -1178,6 +1178,9 @@ static void options_parse(const int argc, const char **argv)
     printf("XML: mesh_instancing\n");
     printf("XML: binary_mesh\n");
     printf("XML: render_layers\n");
+#ifdef WITH_OPENIMAGEDENOISE
+    printf("Denoiser: openimagedenoise\n");
+#endif
     if (ssname == "svm") {
       printf("Shader node: scanline_uv\n");
       printf("Light Path: receiver_light_set\n");
